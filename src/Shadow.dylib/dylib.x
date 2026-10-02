@@ -67,20 +67,11 @@ extern char*** _NSGetArgv();
         libSandy_applyProfile("ShadowSettings");
     }
 
-    NSUserDefaults* defaults = [[NSUserDefaults alloc] initWithSuiteName:@SHADOW_PREFS_PLIST];
-    NSDictionary* app_settings = bundleIdentifier ? [defaults objectForKey:bundleIdentifier] : nil;
-    // Sandboxed cfprefsd can omit another app's dictionary despite libSandy's file grant.
-    if(!app_settings && bundleIdentifier) {
-        id fileSettings = [NSDictionary dictionaryWithContentsOfFile:@SHADOW_PREFS_PLIST][bundleIdentifier];
-        app_settings = [fileSettings isKindOfClass:[NSDictionary class]] ? fileSettings : nil;
-    }
-
-    if(!SHDWApplicationEnabled(app_settings,
-        [defaults boolForKey:SHDWGlobalEnabledID],
-        [defaults boolForKey:SHDWSingleToggleMigrationID],
-        isDetectorRunner)) {
-        return;
-    }
+    // No per-app enable gate here on purpose: the payload decides coverage
+    // itself (full hook set when the app is enabled, always-on dyld self-hide
+    // when disabled). An injected-but-disabled Shadow must not sit visible in
+    // the image list, so the stub always loads the payload past the platform
+    // gates above.
 
     // Load the payload (ShadowCore.dylib) from its fixed install path:
     // /usr/lib, prefixed by the package scheme (rootless/roothide stage

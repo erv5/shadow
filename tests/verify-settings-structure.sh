@@ -276,7 +276,9 @@ done
 
 grep -q 'result\[SHDWAppEnabledID\] = @(enabled)' "$settings" &&
 ! grep -q 'addEntriesFromDictionary' "$settings" &&
-grep -q 'SHDWApplicationEnabled' "$loader" &&
+! grep -q 'SHDWApplicationEnabled' "$loader" &&
+grep -q 'App_Enabled' "$runtime" &&
+grep -q 'SHDWSetSelfhideOnly' "$runtime" &&
 grep -q 'bundleIdentifier.length == 0' "$settings" || {
     echo 'SETTINGS DRIFT: runtime no longer uses the fixed profile with per-app activation'
     exit 1
@@ -314,7 +316,7 @@ grep -q 'removeObjectForKey:key' src/Shadow.framework/SettingsMigration.m || {
     exit 1
 }
 
-for source in "$loader" "$settings"; do
+for source in "$settings"; do
     grep -q 'dictionaryWithContentsOfFile:@SHADOW_PREFS_PLIST' "$source" || {
         echo "SETTINGS DRIFT: $source lost the sandboxed per-app fallback"
         exit 1

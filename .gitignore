@@ -22,3 +22,8 @@ __pycache__/
 # Private harness checkout mount (sibling shadow-private repo). Never
 # committed; never force-add. Maintainer-local notes live there too.
 private/
+
+# local data artifacts (never track)
+*.cranect
+Shadow-old.zip
+shadow-config.plist

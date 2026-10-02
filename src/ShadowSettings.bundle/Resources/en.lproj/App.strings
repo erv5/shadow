@@ -7,7 +7,7 @@
 "RESET_APP_FAILED" = "Reset Not Saved";
 "RESET_APP_FAILED_DESC" = "Could not save the app reset. The displayed settings may not be saved. Try resetting again.";
 "RESET_OK" = "OK";
-"APP_SETTINGS_DESC" = "Enable Shadow for this application. Shadow uses its built-in bypass profile.";
+"APP_SETTINGS_DESC" = "Enable Shadow for this application. Shadow uses its built-in bypass profile. When off, Shadow still hides its own files in this app so the bypass itself stays invisible.";
 
 "ENABLED" = "Enabled";
 

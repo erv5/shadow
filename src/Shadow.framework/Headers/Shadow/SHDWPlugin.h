@@ -198,4 +198,14 @@ SHDW_EXPORT NSArray<NSString*>* SHDWHookPlan(NSDictionary<NSString*, id>* prefs,
                                              SHDWCapabilities caps,
                                              SHDWLifecycleEvent event);
 
+#pragma mark - Self-hide-only mode
+
+// When Shadow's payload loads for an app DISABLED in settings, the planner
+// must emit only the Universal_Dyld unit: self-hiding keeps the injected-but-
+// disabled state invisible to image-name scans (the WhatsApp container crash
+// vector) while every other plugin stays off. Set by ShadowCore's ctor before
+// the coordinator install; read inside SHDWPluginEnabled.
+SHDW_EXPORT void SHDWSetSelfhideOnly(BOOL enabled);
+SHDW_EXPORT BOOL SHDWSelfhideOnly(void);
+
 #endif // shadow_plugin_h

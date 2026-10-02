@@ -13,3 +13,5 @@ _SHDWInstallUnits
 _SHDWPluginRegistry
 _SHDWDefaultHookSettings
 _SHDWHookGroupCapabilityKind
+_SHDWSetSelfhideOnly
+_SHDWSelfhideOnly

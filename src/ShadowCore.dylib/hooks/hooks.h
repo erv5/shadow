@@ -258,6 +258,11 @@ void shdw_own_ranges_refresh(void);
 // protected-image hiding predicate.
 BOOL shdw_is_shadow_runtime_image(const char* path);
 
+// Set by shadowcore.x when the payload loads for an app DISABLED in Shadow's
+// settings: only the always-on dyld unit installs, and its restriction
+// predicates collapse to hiding Shadow's own runtime + loader images.
+extern BOOL shdw_selfhide_only;
+
 // Real main-executable resolution (see dyld.x). Do NOT use image index 0: a
 // rootless jailbreak's launch dylib (systemhook) sits there instead of the app.
 const struct mach_header* shdw_main_executable_image_index(uint32_t* outIndex);

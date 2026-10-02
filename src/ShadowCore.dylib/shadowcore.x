@@ -246,6 +246,18 @@ static void shdw_coordinator_ctor(NSDictionary<NSString*, id>* prefs) {
         NSLog(@"%@", prefs);
 
         if(![prefs[@"App_Enabled"] boolValue]) {
+            // Injected but disabled: install ONLY the always-on dyld self-hide
+            // unit and stop. The injected-but-disabled state must not sit
+            // visible in the dyld image list (detector image-name scans abort
+            // on Shadow.dylib — the WhatsApp container crash vector), while
+            // every other unit, including the ungated ObjC clusters, stays off
+            // so the app behaves as if Shadow were absent.
+            __atomic_store_n(&shdw_selfhide_only, YES, __ATOMIC_RELEASE);
+            SHDWSetSelfhideOnly(YES);
+            NSLog(@"[Shadow] app disabled — installing dyld self-hide only");
+            Shadow* shadow = [Shadow sharedInstance];
+            shdw_coordinator_ctor(prefs);
+            (void)shadow;
             return;
         }
 

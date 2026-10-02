@@ -159,6 +159,23 @@ BOOL shdw_is_shadow_runtime_image(const char* path) {
     return shdw_is_canonical_shadow_runtime_path_under_root(path, root.fileSystemRepresentation) ? YES : NO;
 }
 
+// Set by shadowcore.x when the payload loads for an app that is DISABLED in
+// Shadow's settings. In that state only the always-on dyld unit installs, and
+// every ruleset-based restriction below collapses to hiding Shadow's own
+// runtime images plus the injection-runtime loader images — an injected-but-
+// disabled Shadow must not sit visible in the image list (detector image-name
+// scans abort on it), but user tweaks in a disabled app must behave exactly
+// as if Shadow were absent.
+BOOL shdw_selfhide_only = NO;
+
+static inline BOOL shdw_selfhide_active(void) {
+    return __atomic_load_n(&shdw_selfhide_only, __ATOMIC_ACQUIRE) != 0;
+}
+
+static BOOL shdw_selfhide_hidden_path(const char* path) {
+    return shdw_is_shadow_runtime_image(path) || shdw_is_trusted_loader_image(path);
+}
+
 // LC_LOAD_DYLIB name hiding. A detector can read the load commands of the main
 // executable straight out of mapped memory (an integrity checker walking
 // walks LC_LOAD_DYLIB/LC_LOAD_WEAK_DYLIB and compares names) — no dyld/dl* API
@@ -380,6 +397,9 @@ static BOOL shdw_path_is_in_main_bundle(NSString* path) {
 // and would restrict addresses the current predicate allows.
 static BOOL shdw_image_path_is_restricted(const char* path) {
     if(!path) return NO;
+    if(shdw_selfhide_active()) {
+        return shdw_selfhide_hidden_path(path);
+    }
     NSString* imagePath = [NSString stringWithUTF8String:path];
     return !shdw_path_is_in_main_bundle(imagePath) && [_shadow isCPathRestricted:path];
 }
@@ -750,7 +770,8 @@ static const char* replaced_dyld_image_path_containing_address(const void* addr)
 
     // Restricted address: report "in no image" (NULL) — the executable-path
     // fake was a contradiction a detector could fingerprint (plan Wave 1c).
-    if([_shadow isProtectedImagePath:@(result)]) {
+    if(shdw_selfhide_active() ? shdw_selfhide_hidden_path(result)
+                              : [_shadow isProtectedImagePath:@(result)]) {
         return NULL;
     }
 
@@ -961,6 +982,13 @@ static BOOL shdw_dlopen_resolution_denied(const char* path, const void* callerAd
         // resolves it) must still answer absent to an external dlopen probe,
         // which would otherwise get a live handle via an already-loaded image.
         // Reached only for external callers (every call site gates first).
+        // Self-hide-only mode collapses this to Shadow's own runtime images.
+        if(shdw_selfhide_active()) {
+            if(shdw_selfhide_hidden_path(candidate.fileSystemRepresentation)) {
+                return YES;
+            }
+            continue;
+        }
         if(shdw_path_is_external_hidden(candidate.fileSystemRepresentation)
            || [_shadow isPathRestricted:candidate options:@{kShadowRestrictionEnableResolve : @(NO)}]
            || [_shadow isProtectedImagePath:candidate]) {
@@ -1097,9 +1125,13 @@ void shdw_universal_dyld_updatelibs(const struct mach_header* mh, intptr_t vmadd
         // too. Asking once and reusing the answer keeps an ordinary system
         // image at two engine queries per load instead of three — and the
         // overwhelming majority of the images an app loads are ordinary.
+        // Self-hide-only mode hides Shadow's own runtime + loader images and
+        // leaves every other image visible regardless of the ruleset.
         BOOL ownImage = shdw_path_is_in_main_bundle(path);
-        BOOL protectedImage = !ownImage && (shdw_is_shadow_runtime_image(image_path)
-            || [_shadow isProtectedImagePath:path]);
+        BOOL protectedImage = !ownImage && (shdw_selfhide_active()
+            ? shdw_selfhide_hidden_path(image_path)
+            : (shdw_is_shadow_runtime_image(image_path)
+            || [_shadow isProtectedImagePath:path]));
 
         // Record the span if this image is restricted, so the address-keyed
         // hooks can answer from the range table instead of re-resolving and
@@ -1110,6 +1142,7 @@ void shdw_universal_dyld_updatelibs(const struct mach_header* mh, intptr_t vmadd
         }
 
         if(!protectedImage && (ownImage
+            || shdw_selfhide_active()
             || ![_shadow isPathRestricted:path options:@{kShadowRestrictionEnableResolve : @(NO)}])) {
             if(gDyldDebug) {
                 NSLog(@"%@: %@: %@", @"dyld", @"adding lib", path);
@@ -1691,7 +1724,8 @@ static BOOL shdw_cfbundle_denied(CFBundleRef bundle) {
     BOOL denied = NO;
 
     if(CFURLGetFileSystemRepresentation(url, true, (UInt8 *)buf, sizeof(buf))) {
-        denied = [_shadow isProtectedImagePath:@(buf)];
+        denied = shdw_selfhide_active() ? shdw_selfhide_hidden_path(buf)
+                                        : [_shadow isProtectedImagePath:@(buf)];
     }
 
     CFRelease(url);
@@ -2220,6 +2254,10 @@ static void replaced_dyld_process_info_get_image_uuid(shdw_dyld_process_info_t i
 static BOOL shdw_dyld_path_restricted(const char* path) {
     if(!path || !path[0]) {
         return NO;
+    }
+
+    if(shdw_selfhide_active()) {
+        return shdw_selfhide_hidden_path(path);
     }
 
     NSString* p = [NSString stringWithUTF8String:path];

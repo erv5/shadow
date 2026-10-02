@@ -118,7 +118,7 @@ prepare_scheme_framework() { # rootless|roothide
         TARGET="$(shadow_lane_field "$lane" TARGET)" "${MAKE_PATHS[@]}" ${MODERN_ARGS[@]+"${MODERN_ARGS[@]}"}
     rm -rf "$LIBRARY_PATH/iphone/$lane/Shadow.framework"
     mkdir -p "$LIBRARY_PATH/iphone/$lane"
-    cp -R src/Shadow.framework/.theos/obj/debug/Shadow.framework "$LIBRARY_PATH/iphone/$lane/"
+    cp -R src/Shadow.framework/.theos/obj/Shadow.framework "$LIBRARY_PATH/iphone/$lane/"
 }
 
 last_package() {

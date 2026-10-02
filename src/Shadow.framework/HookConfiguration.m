@@ -168,9 +168,25 @@ NSString* SHDWHookGroupCapabilityKind(NSString* groupID) {
 
 #pragma mark - Planner
 
+static BOOL _SHDWSelfhideOnly = NO;
+
+void SHDWSetSelfhideOnly(BOOL enabled) {
+    __atomic_store_n(&_SHDWSelfhideOnly, enabled ? YES : NO, __ATOMIC_RELEASE);
+}
+
+BOOL SHDWSelfhideOnly(void) {
+    return __atomic_load_n(&_SHDWSelfhideOnly, __ATOMIC_ACQUIRE) != 0;
+}
+
 static BOOL SHDWPluginEnabled(const SHDWPlugin* plugin,
                               NSDictionary<NSString*, id>* prefs,
                               SHDWLifecycleEvent event) {
+    // Self-hide-only mode (payload loaded for a disabled app): the plan is
+    // exactly the dyld unit, so Shadow's own images stay hidden while every
+    // other unit — including the ungated ObjC clusters — stays off.
+    if(SHDWSelfhideOnly()) {
+        return strcmp(plugin->pluginID, "Universal_Dyld") == 0;
+    }
     // Harness frameworks load per detector. Both baseline and prearmed test
     // modes defer target-dependent adapters until that first pass has loaded
     // every target; production apps have no Harness profile key and
