@@ -196,8 +196,19 @@ static void shdw_coordinator_ctor(NSDictionary<NSString*, id>* prefs) {
         || [(NSString*)hookLib length] == 0;
     shdw_ellekit_lane = ellekitLane;
 
+    // Eager pre-init only where it is survivable: on iOS 17+ the task's
+    // exception ports are guarded, and SET_EXCEPTION_BEHAVIOR from a
+    // dlopen'd tweak image is an instant EXC_GUARD kill at ctor (observed
+    // on-device iOS 17.5: SpoofTest/Telegram SIGKILL inside libellekit's
+    // ExceptionHandler.init — even with no handler previously registered).
+    // On 16.x the pre-init is still required (install-time SIGTRAP when a
+    // brk-patched function is re-entered before the backend's handler is
+    // up); on 17+ the guarded path kills the process either way.
+    // kCFCoreFoundationVersionNumber_iOS_17_0 (1974) is not declared in the
+    // lane SDK (16.5); compare against the numeric value directly.
+    BOOL isIOS17plus = (kCFCoreFoundationVersionNumber >= 1974.0);
     void* ekLaunch = dlsym(RTLD_DEFAULT, "EKLaunchExceptionHandler");
-    if(ekLaunch && ellekitLane) {
+    if(ekLaunch && ellekitLane && !isIOS17plus) {
         ((mach_port_t (*)(void))ekLaunch)();
     }
 
