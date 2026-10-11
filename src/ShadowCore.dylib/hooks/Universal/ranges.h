@@ -52,6 +52,18 @@ static inline int shdw_is_canonical_shadow_runtime_path(const char* path) {
 // absolute path varies by jailbreak flavor (rootful, rootless, procursus).
 // Trust is still address-keyed: only code executing inside those images is
 // believed, never app code, whatever an app names its own files.
+//
+// libSandy and Crane's images belong to the same set for the same reason:
+// libSandy's helper self-test (the com.opa334.sandyd mach-lookup and the
+// sandyd_global.plist read) must see truth or libSandy_applyProfile reports
+// an XPC failure and Crane disables itself to avoid data desyncs, and Crane's
+// container state reads (cranehelperd answers, container and prefs paths)
+// must likewise not be hidden. Under 3.7.6's broad "any image outside the
+// app bundle is a tweak" model these were always truth callers; the narrowed
+// Shadow-package-only model cut them out — observed on-device as Crane's
+// "libSandy doesn't work" helper-comm failure. App callers laundering probes
+// through libSandy's exports still get filtered answers: belief is keyed to
+// the return address being inside these images, never to the caller of them.
 static inline int shdw_is_trusted_loader_image(const char* path) {
     static const char* const suffixes[] = {
         "/systemhook.dylib",
@@ -60,6 +72,10 @@ static inline int shdw_is_trusted_loader_image(const char* path) {
         "/libroot.dylib",
         "Choicy.dylib",     // the installed filename may carry leading spaces
         "/00DeferredRst.dylib",  // deferred-tweak loader shim (post-init dlopen)
+        "/libsandy.dylib",       // sandyd self-test + profile reads (see above)
+        "/Crane.dylib",          // container state + helper comm
+        "/CraneSB.dylib",        // SpringBoard-side container coordinator
+        "/CraneSupport.dylib",   // daemon-side container coordinator
         NULL,
     };
 
