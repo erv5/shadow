@@ -86,6 +86,45 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
+			<string>DONATE_CRYPTO_DESC</string>
+			<key>label</key>
+			<string>DONATE_CRYPTO_HDR</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>copyBTC:</string>
+			<key>id</key>
+			<string>AboutBTC</string>
+			<key>label</key>
+			<string>DONATE_BTC</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>copySOL:</string>
+			<key>id</key>
+			<string>AboutSOL</string>
+			<key>label</key>
+			<string>DONATE_SOL</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>copyUSDT:</string>
+			<key>id</key>
+			<string>AboutUSDT</string>
+			<key>label</key>
+			<string>DONATE_USDT</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
 			<string>RESET_SETTINGS_DESC</string>
 			<key>label</key>
 			<string>RESET_HDR</string>

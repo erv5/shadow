@@ -10,6 +10,6 @@ Conflicts: me.jjolano.shadow.beta, me.jjolano.shadow.legacy
 Version: 4.0.0
 Architecture: @PACKAGE_ARCH@
 Description: A modern jailbreak detection bypass.
-Maintainer: jjolano
-Author: jjolano
+Maintainer: erv5
+Author: erv5 (fork of jjolano's Shadow)
 Section: System

@@ -708,6 +708,12 @@ static const char* replaced_dyld_get_image_name(uint32_t image_index) {
         return original_dyld_get_image_name(image_index);
     }
 
+    // Never hand external callers a NULL name: crash reporters (Sentry/KSCrash)
+    // iterate to _dyld_image_count() and dereference every name. When the
+    // filtered view is shorter than the live image list (lazy dlopens at app
+    // startup), out-of-range and nameless entries must read as an empty string.
+    static _Thread_local const char emptyName[1] = {0};
+
     shdw_dyld_snapshot_t* snapshot = shdw_dyld_snapshot_begin();
 
     if(!snapshot) {
@@ -727,12 +733,12 @@ static const char* replaced_dyld_get_image_name(uint32_t image_index) {
             }
         }
 
-        return NULL;
+        return emptyName;
     }
 
     const char* name = image_index < snapshot->count ? snapshot->entry[image_index].name : NULL;
     shdw_dyld_snapshot_end();
-    return name;
+    return name ? name : emptyName;
 }
 
 // _dyld_image_path_containing_address is called directly by commercial

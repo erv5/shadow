@@ -23,6 +23,13 @@
 "VISIT_SPONSORS" = "Sponsor on GitHub";
 "LOCALIZATION_HDR" = "Translation";
 
+"DONATE_CRYPTO_HDR" = "Donate (Crypto)";
+"DONATE_CRYPTO_DESC" = "Tap to copy the address.";
+"DONATE_BTC" = "Bitcoin (BTC)";
+"DONATE_SOL" = "Solana (SOL)";
+"DONATE_USDT" = "USDT (TRC-20)";
+"ADDRESS_COPIED" = "Address copied to clipboard.";
+
 "RESET_HDR" = "Reset";
 "RESET_SETTINGS" = "Reset Settings";
 "RESET_SETTINGS_DESC" = "Restore all Shadow settings to their defaults. Per-app settings will be cleared.";

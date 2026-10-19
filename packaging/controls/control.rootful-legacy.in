@@ -10,6 +10,6 @@ Conflicts: me.jjolano.shadow, me.jjolano.shadow.beta
 Version: 4.0.0
 Architecture: @PACKAGE_ARCH@
 Description: A jailbreak detection bypass for rootful iOS 9 through 13.
-Maintainer: jjolano
-Author: jjolano
+Maintainer: erv5
+Author: erv5 (fork of jjolano's Shadow)
 Section: System

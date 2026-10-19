@@ -5,6 +5,10 @@
 #import "SHDWPrefs.h"
 #import "SHDWUpdatesController.h"
 
+static NSString* const kDonateBTCAddress = @"BTC_ADDRESS_HERE";
+static NSString* const kDonateSOLAddress = @"SOL_ADDRESS_HERE";
+static NSString* const kDonateUSDTAddress = @"USDT_TRON_ADDRESS_HERE";
+
 @implementation SHDWAboutListController
 
 - (NSArray *)specifiers {
@@ -20,6 +24,9 @@
 			@{ @"spec": @"AboutSponsors", @"symbol": @"heart" },
 			@{ @"spec": @"AboutKofi", @"symbol": @"cup.and.saucer" },
 			@{ @"spec": @"AboutReset", @"symbol": @"arrow.counterclockwise" },
+			@{ @"spec": @"AboutBTC", @"symbol": @"bitcoinsign.circle" },
+			@{ @"spec": @"AboutSOL", @"symbol": @"bolt.circle" },
+			@{ @"spec": @"AboutUSDT", @"symbol": @"t.circle" },
 		]) {
 			PSSpecifier* row = [self specifierForID:mapping[@"spec"]];
 			if(row) {
@@ -56,6 +63,27 @@
 
 - (void)openKofi:(id)sender {
 	[self openExternalURL:[NSURL URLWithString:@"https://ko-fi.com/jjolano"]];
+}
+
+- (void)copyAddress:(NSString *)address {
+	[UIPasteboard generalPasteboard].string = address;
+	UIAlertController* alert = [UIAlertController alertControllerWithTitle:nil message:[self localized:@"ADDRESS_COPIED"] preferredStyle:UIAlertControllerStyleAlert];
+	[self presentViewController:alert animated:YES completion:nil];
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+		[alert dismissViewControllerAnimated:YES completion:nil];
+	});
+}
+
+- (void)copyBTC:(id)sender {
+	[self copyAddress:kDonateBTCAddress];
+}
+
+- (void)copySOL:(id)sender {
+	[self copyAddress:kDonateSOLAddress];
+}
+
+- (void)copyUSDT:(id)sender {
+	[self copyAddress:kDonateUSDTAddress];
 }
 
 - (void)openSponsors:(id)sender {
