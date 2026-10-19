@@ -1,0 +1,58 @@
+== UIDevice ==
+model: iPhone
+systemVersion: 16.6.1
+name: iPhone
+IDFV: 6F18174A-843B-4173-A40D-1775A5B344CB
+IDFA: 00000000-0000-0000-0000-000000000000
+
+== MGCopyAnswer ==
+ProductType: iPhone14,6
+ProductName: iPhone OS
+ProductVersion: 16.6.1
+BuildVersion: 20G81
+DeviceName: iPhone
+UniqueDeviceID: (null)
+SerialNumber: (null)
+WifiAddress: (null)
+BluetoothAddress: (null)
+InternationalMobileEquipmentIdentity: (null)
+InternationalMobileSubscriberIdentity: (null)
+BoardId: 16
+HardwarePlatform: t8110
+ModelNumber: MMXD3
+RegionCode: LL
+TelephonyCapability: (null)
+
+== sysctl ==
+hw.machine: iPhone14,6
+hw.model: D49AP
+kern.osversion: 20G81
+kern.version: Darwin Kernel Version 22.6.0: Wed Jun 28 20:52:14 PDT 2023; root:xnu-8796.142.1~1/RELEASE_ARM64_T8110
+kern.bootuuid: (err)
+hw.memsize: 4078862336
+hw.ncpu: 6
+hw.pagesize: 16384
+
+== CoreTelephony ==
+carrier 0000000100000002: name=-- mcc=65535 mnc=65535 iso=--
+carrier 0000000100000001: name=-- mcc=65535 mnc=65535 iso=--
+
+== UIScreen ==
+bounds: {{0, 0}, {375, 667}}
+nativeBounds: {{0, 0}, {750, 1334}}
+scale: 2.00 nativeScale: 2.00
+
+== misc ==
+gethostname: iPhone-0
+
+== IORegistry ==
+IOPlatformSerialNumber: (null)
+IOPlatformUUID: (null)
+ECID: (null)
+
+== CNCopyCurrentNetworkInfo ==
+SSID: (null)
+BSSID: (null)
+
+== getifaddrs ==
+en2: 169.254.208.178

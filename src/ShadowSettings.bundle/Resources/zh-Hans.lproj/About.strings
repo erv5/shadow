@@ -24,7 +24,7 @@
 "LOCALIZATION_HDR" = "简体中文翻译";
 
 "DONATE_CRYPTO_HDR" = "Donate (Crypto)";
-"DONATE_CRYPTO_DESC" = "Tap to copy the address.";
+"DONATE_CRYPTO_DESC" = "These wallets belong to erv5, maintainer of this fork. Tap to copy an address. (Ko-fi and GitHub Sponsors above go to the original author.)";
 "DONATE_BTC" = "Bitcoin (BTC)";
 "DONATE_SOL" = "Solana (SOL)";
 "DONATE_USDT" = "USDT (TRC-20)";
