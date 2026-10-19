@@ -25,6 +25,13 @@
     "VISIT_SPONSORS" = "\U5728GitHub\U6253\U8cde\U652f\U6301\U6211";
 "DEVELOPER" = "開發者";
 
+"DONATE_CRYPTO_HDR" = "Donate (Crypto)";
+"DONATE_CRYPTO_DESC" = "Tap to copy the address.";
+"DONATE_BTC" = "Bitcoin (BTC)";
+"DONATE_SOL" = "Solana (SOL)";
+"DONATE_USDT" = "USDT (TRC-20)";
+"ADDRESS_COPIED" = "Address copied to clipboard.";
+
 "RESET_HDR" = "重置";
 "RESET_SETTINGS" = "重置設定";
 "RESET_SETTINGS_DESC" = "將所有Shadow設定還原為預設值。所有個別應用程式設定都將被清除。";

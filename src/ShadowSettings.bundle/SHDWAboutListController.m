@@ -5,9 +5,9 @@
 #import "SHDWPrefs.h"
 #import "SHDWUpdatesController.h"
 
-static NSString* const kDonateBTCAddress = @"BTC_ADDRESS_HERE";
-static NSString* const kDonateSOLAddress = @"SOL_ADDRESS_HERE";
-static NSString* const kDonateUSDTAddress = @"USDT_TRON_ADDRESS_HERE";
+static NSString* const kDonateBTCAddress = @"bc1q5q0gthlagrrvguep8asm4qhmyc5a9dzxk0tx62";
+static NSString* const kDonateSOLAddress = @"2on6FavqHub5G5wH6orf5LcDm9ggkYDWkVZm9M5BAf6q";
+static NSString* const kDonateUSDTAddress = @"TEEecd29tBL2yRFSyh2AZtBsHRNtN1VeUd";
 
 @implementation SHDWAboutListController
 

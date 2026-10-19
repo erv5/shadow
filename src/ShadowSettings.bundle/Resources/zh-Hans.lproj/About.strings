@@ -23,6 +23,13 @@
 "VISIT_SPONSORS" = "在GitHub上赞助作者";
 "LOCALIZATION_HDR" = "简体中文翻译";
 
+"DONATE_CRYPTO_HDR" = "Donate (Crypto)";
+"DONATE_CRYPTO_DESC" = "Tap to copy the address.";
+"DONATE_BTC" = "Bitcoin (BTC)";
+"DONATE_SOL" = "Solana (SOL)";
+"DONATE_USDT" = "USDT (TRC-20)";
+"ADDRESS_COPIED" = "Address copied to clipboard.";
+
 "RESET_HDR" = "重置";
 "RESET_SETTINGS" = "重置设置";
 "RESET_SETTINGS_DESC" = "将所有Shadow设置恢复为默认值。所有按应用设置都将被清除。";
