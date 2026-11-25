@@ -76,6 +76,7 @@ static inline int shdw_is_trusted_loader_image(const char* path) {
         "/Crane.dylib",          // container state + helper comm
         "/CraneSB.dylib",        // SpringBoard-side container coordinator
         "/CraneSupport.dylib",   // daemon-side container coordinator
+        "/SandyProxy.dylib",     // libSandy's in-app agent: performs the com.opa334.sandyd mach-lookup
         NULL,
     };
 

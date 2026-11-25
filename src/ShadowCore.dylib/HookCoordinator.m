@@ -262,36 +262,29 @@ static NSDictionary<NSString*, id>* shdw_identity_image_for_address(const void* 
         }
     }
 
-    (void)dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY | RTLD_LOCAL);
+    // RTLD_NOLOAD only: this runs on the hook-coordinator lifecycle queue, and a live
+    // image load here trips dyld4's guarded process snapshot (ProcessSnapshot::Serialize)
+    // inside a Crane-containerized app on iOS 17.5+, SIGKILLing the app (termination
+    // GUARD code 5). LaunchServices is already resident in virtually every app; if it
+    // somehow isn't, the proxy probe below degrades gracefully (proxyClass stays nil)
+    // rather than forcing a snapshot-tripping load.
+    (void)dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY | RTLD_LOCAL | RTLD_NOLOAD);
 
     BOOL proxySupported = NO;
     BOOL proxyPresent = NO;
     BOOL schemeSupported = NO;
     NSInteger schemeCount = NSNotFound;
-    Class proxyClass = objc_getClass("LSApplicationProxy");
-    SEL proxySelector = sel_registerName("applicationProxyForIdentifier:");
-
-    if(bundleID && proxyClass && class_getClassMethod(proxyClass, proxySelector)) {
-        typedef id (*ProxyMessage)(id, SEL, id);
-        proxySupported = YES;
-        proxyPresent = ((ProxyMessage)objc_msgSend)((id)proxyClass, proxySelector, bundleID) != nil;
-    }
-
-    Class workspaceClass = objc_getClass("LSApplicationWorkspace");
-    SEL workspaceSelector = sel_registerName("defaultWorkspace");
-    SEL schemeSelector = sel_registerName("applicationsAvailableForHandlingURLScheme:");
-
-    if(scheme && workspaceClass && class_getClassMethod(workspaceClass, workspaceSelector)) {
-        typedef id (*WorkspaceMessage)(id, SEL);
-        id workspace = ((WorkspaceMessage)objc_msgSend)((id)workspaceClass, workspaceSelector);
-
-        if(workspace && [workspace respondsToSelector:schemeSelector]) {
-            typedef id (*SchemeMessage)(id, SEL, id);
-            id values = ((SchemeMessage)objc_msgSend)(workspace, schemeSelector, scheme);
-            schemeSupported = YES;
-            schemeCount = values ? [values count] : 0;
-        }
-    }
+    // LaunchServices truth-control probes are intentionally NOT run on this
+    // lifecycle-queue path. LSApplicationProxy -applicationProxyForIdentifier: and
+    // especially LSApplicationWorkspace -applicationsAvailableForHandlingURLScheme:
+    // make LaunchServices lazily dlopen a URL-scheme handler, and a post-init dlopen
+    // here faults dyld4's guarded process snapshot on iOS 17.5+ (ExternallyViewableState
+    // / ProcessSnapshot rewrite), SIGKILLing the app with termination GUARD code 5 —
+    // most visibly in URL-handler-rich apps like LINE. These two fields are self-test
+    // instrumentation, not the hiding path, so they are left unevaluated
+    // (proxySupported / schemeSupported stay NO) rather than risk the crash. The real
+    // fix belongs in the jailbreak's dyld snapshot handling (see Dopamine upstream).
+    (void)bundleID; (void)scheme;
 
     Method method = class_getClassMethod(self, _cmd);
     IMP implementation = method ? method_getImplementation(method) : NULL;
