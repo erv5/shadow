@@ -2360,6 +2360,17 @@ static void (*shdw_real_register_for_bulk_image_loads)(void (*func)(unsigned ima
 // the patch is unconditional by default, but a misbehaving patch on a new iOS
 // must be disableable without a reinstall — flipping the pref restores dyld's
 // true struct. The VM_MAKE_TAG/VM_PROTECT dance is retained verbatim.
+// iOS 17+ dyld4 reads compact_dyld_image_info_addr back itself while updating
+// its own process snapshot on dlopen; clearing it in the live struct makes that
+// deserialize fault (GUARD). On 17+ the live field is left to dyld and absence
+// is published only into the external task_info mirror below.
+static BOOL shdw_dyld4_live_atlas(void) {
+    static BOOL v = NO;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ if(@available(iOS 17.0, *)) v = YES; });
+    return v;
+}
+
 static void shdw_dyld_publish_task_info_mirror(void) {
     if(!_shdw_all_image_infos || _shdw_task_dyld_info_mirror_alloc_failed) {
         return;
@@ -2377,6 +2388,14 @@ static void shdw_dyld_publish_task_info_mirror(void) {
 
     memcpy(_shdw_task_dyld_info_mirror, _shdw_all_image_infos,
         sizeof(*_shdw_task_dyld_info_mirror));
+
+    // On iOS 17+ the live atlas pointer stays intact for dyld's own snapshot
+    // use, so publish its absence only here — external TASK_DYLD_INFO readers
+    // follow this mirror and still see no compact table.
+    if(shdw_dyld4_live_atlas() && _shdw_task_dyld_info_mirror->version >= 16) {
+        _shdw_task_dyld_info_mirror->compact_dyld_image_info_addr = 0;
+        _shdw_task_dyld_info_mirror->compact_dyld_image_info_size = 0;
+    }
 }
 
 static void shdw_dyld_mirror_restore_originals(void) {
@@ -2405,7 +2424,7 @@ static void shdw_dyld_mirror_restore_originals(void) {
         _shdw_all_image_infos->uuidArrayCount = _shdw_real_uuid_count;
 
         // Atlas (v16+, iOS 11+): the patch zeroed both, put dyld's originals back.
-        if(_shdw_all_image_infos->version >= 16) {
+        if(_shdw_all_image_infos->version >= 16 && !shdw_dyld4_live_atlas()) {
             _shdw_all_image_infos->compact_dyld_image_info_addr = _shdw_original_atlas_addr;
             _shdw_all_image_infos->compact_dyld_image_info_size = _shdw_original_atlas_size;
         }
@@ -2638,7 +2657,7 @@ static void shadowhook_dyld_rebuild_dyldinfo(void) {
             // infoArray patch alone would leave it leaking every image. Zero
             // both; dyld itself signals absence with size == 0. Guarded on the
             // struct version: older dyld layouts lack these fields.
-            if(_shdw_all_image_infos->version >= 16) {
+            if(_shdw_all_image_infos->version >= 16 && !shdw_dyld4_live_atlas()) {
                 _shdw_all_image_infos->compact_dyld_image_info_addr = 0;
                 _shdw_all_image_infos->compact_dyld_image_info_size = 0;
             }
