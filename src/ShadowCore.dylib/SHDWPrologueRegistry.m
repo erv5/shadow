@@ -27,16 +27,16 @@ static BOOL shdw_read_live(const void* addr, uint8_t* out, NSUInteger len) {
     return YES;
 }
 
-void SHDWPrologueRecord(const void* function) {
-    if(!function) return;
+// Record body; caller must hold gLock (directly, or via SHDWPrologueRecord's
+// lock below). Factored out so the svc patcher can record from inside its
+// stop-the-world window while holding gLock across the window — see the header.
+static void shdw_prologue_record_locked(const void* function) {
     vm_address_t addr = (vm_address_t)function;
 
-    os_unfair_lock_lock(&gLock);
     // First snapshot wins: a repair/replay re-hook must not capture the
     // already-patched bytes over the pristine ones.
     for(NSUInteger i = 0; i < SHDW_PROLOGUE_MAX; i++) {
         if(gRegistry[i].used && gRegistry[i].address == addr) {
-            os_unfair_lock_unlock(&gLock);
             return;
         }
     }
@@ -51,6 +51,25 @@ void SHDWPrologueRecord(const void* function) {
             break;
         }
     }
+}
+
+void SHDWPrologueRecord(const void* function) {
+    if(!function) return;
+    os_unfair_lock_lock(&gLock);
+    shdw_prologue_record_locked(function);
+    os_unfair_lock_unlock(&gLock);
+}
+
+void SHDWPrologueRecordLocked(const void* function) {
+    if(!function) return;
+    shdw_prologue_record_locked(function);
+}
+
+void SHDWPrologueRegistryLock(void) {
+    os_unfair_lock_lock(&gLock);
+}
+
+void SHDWPrologueRegistryUnlock(void) {
     os_unfair_lock_unlock(&gLock);
 }
 

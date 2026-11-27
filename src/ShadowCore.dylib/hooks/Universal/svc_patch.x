@@ -447,11 +447,13 @@ static void shdw_svc_try_patch_site(uintptr_t site, uint32_t insn, const char* w
         return;
     }
 
-    // A detector reading its own __TEXT back (BShield's vm_read_overwrite
-    // self-scan) would see the branch where its svc word was. Record the
-    // pristine bytes first so the registry replays them on such reads —
-    // the same cover the HookKit inline sites already get.
-    SHDWPrologueRecord((const void*)site);
+    // A detector reading its own __TEXT back (vm_read_overwrite self-scan) would
+    // see the branch where its svc word was. Record the pristine bytes first so
+    // the registry replays them on such reads. Lock-free variant: this runs
+    // inside the stop-the-world window and the caller (shdw_svc_suspend_others)
+    // already holds the registry lock across it — taking it here would deadlock
+    // against a thread suspended mid-SHDWPrologueOverwrite.
+    SHDWPrologueRecordLocked((const void*)site);
 
     *(uint32_t*)site = 0x94000000 | ((uint32_t)(delta >> 2) & 0x3FFFFFF);
     sys_icache_invalidate((void*)site, 4);
@@ -490,11 +492,20 @@ static void shdw_svc_dispose_object(mach_port_t* object_name) {
 static BOOL shdw_svc_suspend_others(thread_act_array_t* threads_out,
                                     mach_msg_type_number_t* count_out,
                                     mach_port_t* current_out) {
+    // Hold the prologue registry lock across the whole stop-the-world window,
+    // acquired HERE — before any thread is suspended. An in-window record
+    // (SHDWPrologueRecordLocked, from shdw_svc_try_patch_site) then never blocks
+    // on gLock held by a thread we just suspended mid-SHDWPrologueOverwrite,
+    // which would freeze the process until the watchdog kills it. Released by
+    // shdw_svc_resume_others on success, or on each failure path below.
+    SHDWPrologueRegistryLock();
+
     thread_act_array_t threads = NULL;
     mach_msg_type_number_t count = 0;
     mach_port_t current = mach_thread_self();
 
     if(current == MACH_PORT_NULL) {
+        SHDWPrologueRegistryUnlock();
         return NO;
     }
 
@@ -507,6 +518,7 @@ static BOOL shdw_svc_suspend_others(thread_act_array_t* threads_out,
             mach_port_deallocate(mach_task_self(), current);
         }
 
+        SHDWPrologueRegistryUnlock();
         return NO;
     }
 
@@ -525,6 +537,7 @@ static BOOL shdw_svc_suspend_others(thread_act_array_t* threads_out,
             }
 
             shdw_svc_dispose_thread_list(threads, count, current);
+            SHDWPrologueRegistryUnlock();
             return NO;
         }
     }
@@ -543,6 +556,10 @@ static void shdw_svc_resume_others(thread_act_array_t threads,
             thread_resume(threads[i]);
         }
     }
+
+    // Pairs with the acquire in shdw_svc_suspend_others: release the prologue
+    // registry lock now that every suspended thread is running again.
+    SHDWPrologueRegistryUnlock();
 }
 
 // Patch one executable range. The word-wise scan runs unlocked while other

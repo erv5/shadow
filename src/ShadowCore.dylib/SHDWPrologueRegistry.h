@@ -28,6 +28,17 @@
 // view). No-op if the bytes cannot be read.
 void SHDWPrologueRecord(const void* function);
 
+// Record variant for a caller that ALREADY holds the registry lock. The svc
+// patcher records sites from inside its stop-the-world window, where it must
+// not take the lock itself: a thread suspended mid-SHDWPrologueOverwrite holds
+// the lock, so acquiring it in the window freezes the process until the
+// watchdog kills it. The patcher instead holds the lock across the whole window
+// via SHDWPrologueRegistryLock/Unlock (acquired BEFORE any thread is suspended,
+// so no suspended thread can hold it) and records through this entry point.
+void SHDWPrologueRecordLocked(const void* function);
+void SHDWPrologueRegistryLock(void);
+void SHDWPrologueRegistryUnlock(void);
+
 // Overwrite `size` bytes starting at `address` in the caller's buffer with the
 // snapshot of any patched function they overlap. Returns the number of bytes
 // actually covered by snapshots (0 if the range touches no patched function).
