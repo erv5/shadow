@@ -41,6 +41,11 @@ for f in os.listdir(debs):
     vals = [l.split(': ',1)[1] if ': ' in l else l for l in raw]
     if len(vals) < 3: continue
     pkgid, ver, arch = vals[0].strip(), vals[1].strip(), vals[2].strip()
+    # Drop obsolete pre-rename Shadow builds -- our old me.jjolano.shadow and
+    # anyone else's (Misty's, jjolano's). This repo serves only the erv5 fork;
+    # dependency debs (com.opa334.*, me.jjolano.fmwk.hookkit) are unaffected.
+    if pkgid.startswith('me.jjolano.shadow') and not pkgid.startswith('me.jjolano.shadow.erv5'):
+        continue
     key = (pkgid, arch)
     cur = latest.get(key)
     if cur is None or ver_key(ver) > ver_key(cur[0]):
@@ -61,7 +66,8 @@ if command -v bzip2 >/dev/null 2>&1; then
   bzip2 -9 -c "$REPO_DIR/Packages" > "$REPO_DIR/Packages.bz2"
 fi
 
-# Release file: fixed metadata + fresh checksums for the index files.
+# Release file: fixed metadata + fresh SHA256/SHA512 checksums for the index
+# files. MD5/SHA1 are deprecated for apt integrity and intentionally omitted.
 DATE="$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S UTC')"
 cat > "$REPO_DIR/Release" <<EOF
 Origin: soardev repo
@@ -73,11 +79,41 @@ Date: $DATE
 Architectures: iphoneos-arm64 iphoneos-arm64e
 Components: main
 Description: soardev repo: Shadow fork (beta) by erv5, based on jjolano/shadow
-MD5Sum:
 EOF
-( cd "$REPO_DIR" && for f in Packages Packages.gz Packages.bz2; do
-  [ -f "$f" ] || continue
-  printf ' %s %16d %s\n' "$(md5 -q "$f" 2>/dev/null || md5sum "$f" | awk '{print $1}')" "$(stat -f%z "$f" 2>/dev/null || stat -c%s "$f")" "$f" >> Release
+( cd "$REPO_DIR" && for algo in 256 512; do
+  echo "SHA${algo}:" >> Release
+  for f in Packages Packages.gz Packages.bz2; do
+    [ -f "$f" ] || continue
+    printf ' %s %16d %s\n' "$(shasum -a "$algo" "$f" | awk '{print $1}')" "$(stat -f%z "$f" 2>/dev/null || stat -c%s "$f")" "$f" >> Release
+  done
 done )
+
+# Sign the index when a signing key is available. CI passes the repo key as
+# REPO_GPG_PRIVATE_KEY (ascii-armored private key); it is imported into a
+# throwaway GNUPGHOME so nothing persists on the runner. Produces InRelease
+# (inline clearsigned, what modern apt fetches first) + Release.gpg (detached,
+# legacy), and publishes the matching PUBLIC key as soardev-repo.gpg so clients
+# can verify. With no key the index is left unsigned, loudly, and any stale
+# signatures are removed so a tampered index can't ride an old signature.
+_shdw_gpg_cleanup() { [ -n "${_SHDW_TMP_GNUPGHOME:-}" ] && rm -rf "$_SHDW_TMP_GNUPGHOME"; }
+trap _shdw_gpg_cleanup EXIT
+SIGN_KEY=""
+if [ -n "${REPO_GPG_PRIVATE_KEY:-}" ]; then
+  _SHDW_TMP_GNUPGHOME="$(mktemp -d)"; chmod 700 "$_SHDW_TMP_GNUPGHOME"
+  export GNUPGHOME="$_SHDW_TMP_GNUPGHOME"
+  printf '%s\n' "$REPO_GPG_PRIVATE_KEY" | gpg --batch --quiet --import
+  SIGN_KEY="$(gpg --list-secret-keys --with-colons 2>/dev/null | awk -F: '/^fpr:/{print $10; exit}')"
+fi
+if [ -n "$SIGN_KEY" ]; then
+  ( cd "$REPO_DIR"
+    rm -f Release.gpg InRelease
+    gpg --batch --yes --pinentry-mode loopback --local-user "$SIGN_KEY" --armor --detach-sign -o Release.gpg Release
+    gpg --batch --yes --pinentry-mode loopback --local-user "$SIGN_KEY" --clearsign -o InRelease Release
+    gpg --batch --yes --armor --export "$SIGN_KEY" > soardev-repo.gpg )
+  echo "signed index (InRelease + Release.gpg) with key $SIGN_KEY; published public key soardev-repo.gpg"
+else
+  ( cd "$REPO_DIR" && rm -f Release.gpg InRelease )
+  echo "WARNING: REPO_GPG_PRIVATE_KEY not set -- repo index is UNSIGNED" >&2
+fi
 
 echo "published index for $(ls "$REPO_DIR/debs"/*.deb 2>/dev/null | wc -l | tr -d ' ') deb(s) in $REPO_DIR"

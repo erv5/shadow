@@ -97,6 +97,8 @@ jobs:
           path: erv5-repo
 
       - name: Regenerate apt index
+        env:
+          REPO_GPG_PRIVATE_KEY: ${{ secrets.REPO_GPG_PRIVATE_KEY }}
         run: .github/scripts/publish-repo.sh erv5-repo release-debs
 
       - name: Commit and push repo index
