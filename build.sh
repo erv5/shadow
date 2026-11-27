@@ -118,13 +118,22 @@ prepare_scheme_framework() { # rootless|roothide
         TARGET="$(shadow_lane_field "$lane" TARGET)" "${MAKE_PATHS[@]}" ${MODERN_ARGS[@]+"${MODERN_ARGS[@]}"}
     rm -rf "$LIBRARY_PATH/iphone/$lane/Shadow.framework"
     mkdir -p "$LIBRARY_PATH/iphone/$lane"
-    # Theos writes the merged framework either flat under .theos/obj (the pinned
-    # theos layout) or under a per-scheme subdir .theos/obj/<scheme> (newer theos,
-    # since this sub-make passes THEOS_PACKAGE_SCHEME). Accept both, and fail
-    # loudly rather than cp a path that silently does not exist.
+    # Theos writes the merged framework either flat under .theos/obj or under a
+    # per-scheme subdir .theos/obj/<scheme> (this sub-make passes
+    # THEOS_PACKAGE_SCHEME, and newer theos keys the obj dir on it). Try the
+    # scheme path, then flat, then locate the merged (non-per-arch, non-debug)
+    # framework wherever theos put it -- and dump the tree if none is found.
     local built="src/Shadow.framework/.theos/obj/$lane/Shadow.framework"
     [ -d "$built" ] || built="src/Shadow.framework/.theos/obj/Shadow.framework"
-    [ -d "$built" ] || { echo "prepare_scheme_framework: built Shadow.framework not found under src/Shadow.framework/.theos/obj (looked in $lane/ and flat)" >&2; return 1; }
+    if [ ! -d "$built" ]; then
+        built=$(find src/Shadow.framework/.theos/obj -maxdepth 2 -type d -name Shadow.framework \
+            ! -path '*/arm64/*' ! -path '*/arm64e/*' ! -path '*/armv7*/*' ! -path '*/debug/*' 2>/dev/null | head -1)
+    fi
+    [ -n "$built" ] && [ -d "$built" ] || {
+        echo "prepare_scheme_framework: no merged Shadow.framework under src/Shadow.framework/.theos/obj; found:" >&2
+        find src/Shadow.framework/.theos/obj -maxdepth 3 -name Shadow.framework 2>/dev/null >&2
+        return 1
+    }
     cp -R "$built" "$LIBRARY_PATH/iphone/$lane/"
 }
 
