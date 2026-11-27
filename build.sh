@@ -118,20 +118,18 @@ prepare_scheme_framework() { # rootless|roothide
         TARGET="$(shadow_lane_field "$lane" TARGET)" "${MAKE_PATHS[@]}" ${MODERN_ARGS[@]+"${MODERN_ARGS[@]}"}
     rm -rf "$LIBRARY_PATH/iphone/$lane/Shadow.framework"
     mkdir -p "$LIBRARY_PATH/iphone/$lane"
-    # Theos writes the merged framework either flat under .theos/obj or under a
-    # per-scheme subdir .theos/obj/<scheme> (this sub-make passes
-    # THEOS_PACKAGE_SCHEME, and newer theos keys the obj dir on it). Try the
-    # scheme path, then flat, then locate the merged (non-per-arch, non-debug)
-    # framework wherever theos put it -- and dump the tree if none is found.
-    local built="src/Shadow.framework/.theos/obj/$lane/Shadow.framework"
-    [ -d "$built" ] || built="src/Shadow.framework/.theos/obj/Shadow.framework"
-    if [ ! -d "$built" ]; then
-        built=$(find src/Shadow.framework/.theos/obj -maxdepth 2 -type d -name Shadow.framework \
-            ! -path '*/arm64/*' ! -path '*/arm64e/*' ! -path '*/armv7*/*' ! -path '*/debug/*' 2>/dev/null | head -1)
-    fi
+    # theos keys the obj dir on the build schema: this sub-make omits
+    # FINALPACKAGE, so the merged framework lands in .theos/obj/<schema>/
+    # (schema "debug"), with per-arch slices under <schema>/<arch>/. Older theos
+    # used a flat .theos/obj/, and `make clean` can leave that flat copy stale.
+    # Copy the most recently built merged bundle, skipping per-arch slices.
+    local built
+    built=$(find src/Shadow.framework/.theos/obj -maxdepth 2 -type d -name Shadow.framework \
+        ! -path '*/arm64/*' ! -path '*/arm64e/*' ! -path '*/armv7*/*' ! -path '*/x86_64/*' -print0 2>/dev/null \
+        | xargs -0 stat -f '%m %N' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2-)
     [ -n "$built" ] && [ -d "$built" ] || {
         echo "prepare_scheme_framework: no merged Shadow.framework under src/Shadow.framework/.theos/obj; found:" >&2
-        find src/Shadow.framework/.theos/obj -maxdepth 3 -name Shadow.framework 2>/dev/null >&2
+        find src/Shadow.framework/.theos/obj -name Shadow.framework 2>/dev/null >&2
         return 1
     }
     cp -R "$built" "$LIBRARY_PATH/iphone/$lane/"
