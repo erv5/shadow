@@ -118,7 +118,14 @@ prepare_scheme_framework() { # rootless|roothide
         TARGET="$(shadow_lane_field "$lane" TARGET)" "${MAKE_PATHS[@]}" ${MODERN_ARGS[@]+"${MODERN_ARGS[@]}"}
     rm -rf "$LIBRARY_PATH/iphone/$lane/Shadow.framework"
     mkdir -p "$LIBRARY_PATH/iphone/$lane"
-    cp -R src/Shadow.framework/.theos/obj/Shadow.framework "$LIBRARY_PATH/iphone/$lane/"
+    # Theos writes the merged framework either flat under .theos/obj (the pinned
+    # theos layout) or under a per-scheme subdir .theos/obj/<scheme> (newer theos,
+    # since this sub-make passes THEOS_PACKAGE_SCHEME). Accept both, and fail
+    # loudly rather than cp a path that silently does not exist.
+    local built="src/Shadow.framework/.theos/obj/$lane/Shadow.framework"
+    [ -d "$built" ] || built="src/Shadow.framework/.theos/obj/Shadow.framework"
+    [ -d "$built" ] || { echo "prepare_scheme_framework: built Shadow.framework not found under src/Shadow.framework/.theos/obj (looked in $lane/ and flat)" >&2; return 1; }
+    cp -R "$built" "$LIBRARY_PATH/iphone/$lane/"
 }
 
 last_package() {

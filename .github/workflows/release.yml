@@ -21,6 +21,8 @@ env:
   THEOS: /opt/theos
   # HookKit pin — must match .github/workflows/build.yml (single source of truth).
   HOOKKIT: af17d64def73be78f46f55c82592726ee4afeb74
+  # Theos pin — must match .github/workflows/build.yml (single source of truth).
+  THEOS_REF: e84ae20de341a017e2ee3f87fde388f05638a4fa
 
 jobs:
   package:
@@ -39,6 +41,8 @@ jobs:
         run: |
           brew install dpkg ldid
           sudo git clone --recursive --quiet https://github.com/jjolano/theos.git "$THEOS"
+          sudo git -C "$THEOS" -c advice.detachedHead=false checkout --quiet "$THEOS_REF"
+          sudo git -C "$THEOS" submodule update --init --recursive --quiet
           curl -fL -o "$RUNNER_TEMP/iPhoneOS16.5.sdk.tar.xz" \
             https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz
           echo '5e0fd3f01266cce4ce012d4a99b38eb56578fca40d09edc81cd83dee958202fb  '"$RUNNER_TEMP/iPhoneOS16.5.sdk.tar.xz" | shasum -a 256 -c -
