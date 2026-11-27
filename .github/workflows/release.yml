@@ -15,7 +15,9 @@ on:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: true
+  # Never cancel an in-progress release: cancelling mid-publish can leave the apt
+  # index half-updated. Overlapping release events for the same ref queue instead.
+  cancel-in-progress: false
 
 env:
   THEOS: /opt/theos
