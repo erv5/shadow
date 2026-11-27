@@ -18,19 +18,19 @@ shadow_lane_field() { # <lane> <field>
     case "$1:$2" in
     rootful-legacy:FLOOR)         echo "9.0" ;;
     rootful-legacy:CEILING)       echo "14.0" ;;
-    rootful-legacy:PACKAGE)       echo "me.jjolano.shadow.legacy" ;;
+    rootful-legacy:PACKAGE)       echo "me.jjolano.shadow.erv5.legacy" ;;
     rootful-legacy:PACKAGE_ARCH)  echo "iphoneos-arm" ;;
     rootful-modern:FLOOR)         echo "14.0" ;;
     rootful-modern:CEILING)       echo "" ;;
-    rootful-modern:PACKAGE)       echo "me.jjolano.shadow" ;;
+    rootful-modern:PACKAGE)       echo "me.jjolano.shadow.erv5" ;;
     rootful-modern:PACKAGE_ARCH)  echo "iphoneos-arm" ;;
     rootless:FLOOR)               echo "15.0" ;;
     rootless:CEILING)             echo "" ;;
-    rootless:PACKAGE)             echo "me.jjolano.shadow" ;;
+    rootless:PACKAGE)             echo "me.jjolano.shadow.erv5" ;;
     rootless:PACKAGE_ARCH)        echo "iphoneos-arm64" ;;
     roothide:FLOOR)               echo "15.0" ;;
     roothide:CEILING)             echo "18.0" ;;
-    roothide:PACKAGE)             echo "me.jjolano.shadow" ;;
+    roothide:PACKAGE)             echo "me.jjolano.shadow.erv5" ;;
     roothide:PACKAGE_ARCH)        echo "iphoneos-arm64e" ;;
     *) echo "unknown lane '$1' or field '$2'" >&2; return 1 ;;
     esac

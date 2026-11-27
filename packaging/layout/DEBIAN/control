@@ -5,18 +5,20 @@
 # file to change dependencies -- edit the matching control.<lane>.in instead.
 # The values below mirror the modern (rootless) lane and exist only so that the
 # DEBIAN layout directory is self-describing for tooling/tests.
-Package: me.jjolano.shadow
+Package: me.jjolano.shadow.erv5
 Name: Shadow
 Pre-Depends: dpkg
 Depends: firmware (>= 15.0), com.opa334.altlist, com.opa334.libsandy, me.jjolano.fmwk.hookkit (>= 3.0.0)
 Suggests: com.ps.injectionfoundation
 Recommends: mobilesubstrate, preferenceloader
-Provides: me.jjolano.shadow.beta
-Replaces: me.jjolano.shadow.beta
-Conflicts: me.jjolano.shadow.beta, me.jjolano.shadow.legacy
-Version: 4.0.0
+Provides: me.jjolano.shadow, me.jjolano.shadow.beta
+Replaces: me.jjolano.shadow, me.jjolano.shadow.beta, me.jjolano.shadow.legacy
+Conflicts: me.jjolano.shadow, me.jjolano.shadow.beta, me.jjolano.shadow.legacy
+Version: 4.0.2
 Architecture: iphoneos-arm64
-Description: A modern jailbreak detection bypass.
-Maintainer: jjolano
-Author: jjolano
+Description: A modern jailbreak detection bypass. (Beta)
+ Fork maintained by erv5: per-app hook toggles, detector fixes.
+ Based on jjolano/shadow master (unreleased 4.0.0 line).
+Maintainer: erv5
+Author: erv5 (fork of jjolano's Shadow)
 Section: System
