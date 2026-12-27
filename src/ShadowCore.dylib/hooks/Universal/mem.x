@@ -2,6 +2,9 @@
 
 #import "../../SHDWPrologueRegistry.h"
 
+#import <unistd.h>
+#import <mach/mach_traps.h>
+
 #ifndef VM_MAP_READ_NULL
 typedef vm_map_t vm_map_read_t;
 #endif
@@ -162,18 +165,126 @@ static kern_return_t replaced_mach_vm_region_recurse(vm_map_read_t target_task, 
 // overlaps a patched function, rewrite the caller's buffer with the pristine
 // snapshot so the read returns stock bytes. Only external callers are filtered;
 // Shadow's own reads (and cross-task reads) pass through with the live bytes.
+// A tamper detector can reacquire its OWN task port by name
+// (task_for_pid(getpid())) — a differently-named right to the same task. A raw
+// port-name compare (target_task == mach_task_self()) then fails, the
+// restoration is skipped, and the patched __text leaks even through a hooked
+// read trap. Match mach_task_self() by name, else confirm the port maps to our
+// own pid. pid_for_task is a hooked pass-through (mach.x), so this adds no leak.
+static BOOL shdw_port_is_self_task(task_t t) {
+    if(t == mach_task_self()) {
+        return YES;
+    }
+
+    pid_t p = 0;
+    return pid_for_task(t, &p) == KERN_SUCCESS && p == getpid();
+}
+
+// Restore pristine prologue bytes over any patched subrange in a caller's
+// freshly-read buffer. Thin wrapper so every read/copy trap shares one path.
+static NSUInteger shdw_mem_restore(const char* trap, vm_address_t addr, vm_size_t size, uint8_t* buf) {
+    (void)trap;
+    return SHDWPrologueOverwrite(addr, size, buf);
+}
+
 static kern_return_t (*original_vm_read_overwrite)(vm_map_t target_task, vm_address_t address, vm_size_t size, vm_address_t data, vm_size_t* outsize);
 static kern_return_t replaced_vm_read_overwrite(vm_map_t target_task, vm_address_t address, vm_size_t size, vm_address_t data, vm_size_t* outsize) {
     kern_return_t result = original_vm_read_overwrite(target_task, address, size, data, outsize);
 
     if(result != KERN_SUCCESS || !isCallerExternal() ||
-       target_task != mach_task_self() || !data || size == 0) {
+       !shdw_port_is_self_task(target_task) || !data || size == 0) {
         return result;
     }
 
     // Rewrite any patched-function subranges in the freshly-read buffer with
-    // their pristine prologue bytes.
-    SHDWPrologueOverwrite(address, size, (uint8_t*)data);
+    // their pristine prologue bytes. Clamp to the bytes the kernel actually
+    // wrote: a short read must not restore into the unfilled buffer tail.
+    vm_size_t n = (outsize && *outsize < size) ? *outsize : size;
+    shdw_mem_restore("vm_read_overwrite", address, n, (uint8_t*)data);
+    return result;
+}
+
+// mach_vm_read_overwrite: the 64-bit twin of vm_read_overwrite and the form a
+// modern (iOS 17+/arm64e) tamper detector actually uses to read a hooked
+// function's live bytes back out of the task. Left unhooked, the pristine-byte
+// replay never runs and ElleKit's inline stubs (and svc_patch __TEXT rewrites,
+// both recorded in the prologue registry) leak -> a "hooking" verdict. The SDK
+// mach_vm.h is a stub, so the prototype is declared here (as for mach_vm_region).
+extern kern_return_t mach_vm_read_overwrite(vm_map_t target_task, mach_vm_address_t address, mach_vm_size_t size, mach_vm_address_t data, mach_vm_size_t* outsize);
+static kern_return_t (*original_mach_vm_read_overwrite)(vm_map_t target_task, mach_vm_address_t address, mach_vm_size_t size, mach_vm_address_t data, mach_vm_size_t* outsize);
+static kern_return_t replaced_mach_vm_read_overwrite(vm_map_t target_task, mach_vm_address_t address, mach_vm_size_t size, mach_vm_address_t data, mach_vm_size_t* outsize) {
+    kern_return_t result = original_mach_vm_read_overwrite(target_task, address, size, data, outsize);
+
+    if(result != KERN_SUCCESS || !isCallerExternal() ||
+       !shdw_port_is_self_task(target_task) || !data || size == 0) {
+        return result;
+    }
+
+    mach_vm_size_t n = (outsize && *outsize < size) ? *outsize : size;
+    shdw_mem_restore("mach_vm_read_overwrite", (vm_address_t) address, (vm_size_t) n, (uint8_t*) data);
+    return result;
+}
+
+// vm_read / mach_vm_read: the OUT-OF-LINE readers. The kernel vm_allocates a
+// fresh buffer (*data) and reports its length (*dataCnt); the caller owns and
+// later vm_deallocates it. Same concealment: restore pristine prologue bytes
+// into the kernel-returned buffer for any patched subrange, keyed off *dataCnt
+// (the bytes actually returned), not the requested size.
+static kern_return_t (*original_vm_read)(vm_map_t target_task, vm_address_t address, vm_size_t size, vm_offset_t* data, mach_msg_type_number_t* dataCnt);
+static kern_return_t replaced_vm_read(vm_map_t target_task, vm_address_t address, vm_size_t size, vm_offset_t* data, mach_msg_type_number_t* dataCnt) {
+    kern_return_t result = original_vm_read(target_task, address, size, data, dataCnt);
+
+    if(result != KERN_SUCCESS || !isCallerExternal() ||
+       !shdw_port_is_self_task(target_task) || !data || !dataCnt || *dataCnt == 0) {
+        return result;
+    }
+
+    shdw_mem_restore("vm_read", address, *dataCnt, (uint8_t*) *data);
+    return result;
+}
+
+extern kern_return_t mach_vm_read(vm_map_t target_task, mach_vm_address_t address, mach_vm_size_t size, vm_offset_t* data, mach_msg_type_number_t* dataCnt);
+static kern_return_t (*original_mach_vm_read)(vm_map_t target_task, mach_vm_address_t address, mach_vm_size_t size, vm_offset_t* data, mach_msg_type_number_t* dataCnt);
+static kern_return_t replaced_mach_vm_read(vm_map_t target_task, mach_vm_address_t address, mach_vm_size_t size, vm_offset_t* data, mach_msg_type_number_t* dataCnt) {
+    kern_return_t result = original_mach_vm_read(target_task, address, size, data, dataCnt);
+
+    if(result != KERN_SUCCESS || !isCallerExternal() ||
+       !shdw_port_is_self_task(target_task) || !data || !dataCnt || *dataCnt == 0) {
+        return result;
+    }
+
+    shdw_mem_restore("mach_vm_read", (vm_address_t) address, *dataCnt, (uint8_t*) *data);
+    return result;
+}
+
+// vm_copy / mach_vm_copy: an in-task copy from source_address to dest_address.
+// A detector can copy a hooked function's bytes into a scratch buffer and read
+// that instead of reading the __text directly. Restore pristine prologue bytes,
+// keyed on the SOURCE address, into the freshly-written destination buffer.
+static kern_return_t (*original_vm_copy)(vm_map_t target_task, vm_address_t source_address, vm_size_t size, vm_address_t dest_address);
+static kern_return_t replaced_vm_copy(vm_map_t target_task, vm_address_t source_address, vm_size_t size, vm_address_t dest_address) {
+    kern_return_t result = original_vm_copy(target_task, source_address, size, dest_address);
+
+    if(result != KERN_SUCCESS || !isCallerExternal() ||
+       !shdw_port_is_self_task(target_task) || !dest_address || size == 0) {
+        return result;
+    }
+
+    shdw_mem_restore("vm_copy", source_address, size, (uint8_t*) dest_address);
+    return result;
+}
+
+extern kern_return_t mach_vm_copy(vm_map_t target_task, mach_vm_address_t source_address, mach_vm_size_t size, mach_vm_address_t dest_address);
+static kern_return_t (*original_mach_vm_copy)(vm_map_t target_task, mach_vm_address_t source_address, mach_vm_size_t size, mach_vm_address_t dest_address);
+static kern_return_t replaced_mach_vm_copy(vm_map_t target_task, mach_vm_address_t source_address, mach_vm_size_t size, mach_vm_address_t dest_address) {
+    kern_return_t result = original_mach_vm_copy(target_task, source_address, size, dest_address);
+
+    if(result != KERN_SUCCESS || !isCallerExternal() ||
+       !shdw_port_is_self_task(target_task) || !dest_address || size == 0) {
+        return result;
+    }
+
+    shdw_mem_restore("mach_vm_copy", (vm_address_t) source_address, (vm_size_t) size, (uint8_t*) dest_address);
     return result;
 }
 
@@ -203,6 +314,16 @@ void shdw_universal_memory(SHDWHookSession* hooks) {
                              (void **) &original_mach_vm_region_recurse, @"mach_vm_region_recurse");
     shdw_install_memory_hook(hooks, vm_read_overwrite, replaced_vm_read_overwrite,
                              (void **) &original_vm_read_overwrite, @"vm_read_overwrite");
+    shdw_install_memory_hook(hooks, mach_vm_read_overwrite, replaced_mach_vm_read_overwrite,
+                             (void **) &original_mach_vm_read_overwrite, @"mach_vm_read_overwrite");
+    shdw_install_memory_hook(hooks, vm_read, replaced_vm_read,
+                             (void **) &original_vm_read, @"vm_read");
+    shdw_install_memory_hook(hooks, mach_vm_read, replaced_mach_vm_read,
+                             (void **) &original_mach_vm_read, @"mach_vm_read");
+    shdw_install_memory_hook(hooks, vm_copy, replaced_vm_copy,
+                             (void **) &original_vm_copy, @"vm_copy");
+    shdw_install_memory_hook(hooks, mach_vm_copy, replaced_mach_vm_copy,
+                             (void **) &original_mach_vm_copy, @"mach_vm_copy");
 }
 
 // Symbol policy for the mem C-function group (see dyld.x's
@@ -221,6 +342,11 @@ static const shdw_mem_sym_policy_entry_t shdw_mem_sym_policy_table[] = {
     { "vm_region_64", (void*)&replaced_vm_region_64, (void* const*)&original_vm_region_64 },
     { "vm_region_recurse_64", (void*)&replaced_vm_region_recurse_64, (void* const*)&original_vm_region_recurse_64 },
     { "vm_read_overwrite", (void*)&replaced_vm_read_overwrite, (void* const*)&original_vm_read_overwrite },
+    { "mach_vm_read_overwrite", (void*)&replaced_mach_vm_read_overwrite, (void* const*)&original_mach_vm_read_overwrite },
+    { "vm_read", (void*)&replaced_vm_read, (void* const*)&original_vm_read },
+    { "mach_vm_read", (void*)&replaced_mach_vm_read, (void* const*)&original_mach_vm_read },
+    { "vm_copy", (void*)&replaced_vm_copy, (void* const*)&original_vm_copy },
+    { "mach_vm_copy", (void*)&replaced_mach_vm_copy, (void* const*)&original_mach_vm_copy },
 };
 
 // Sorted index over the table, built on first use: dlsym policy lookups miss

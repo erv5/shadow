@@ -4,10 +4,9 @@ Pre-Depends: dpkg
 Depends: @FIRMWARE@, com.opa334.altlist.legacy, com.opa334.libsandy.legacy, me.jjolano.fmwk.hookkit.legacy (>= 2.5.0)
 Suggests: com.ps.injectionfoundation
 Recommends: mobilesubstrate, preferenceloader
-Provides: me.jjolano.shadow, me.jjolano.shadow.beta
 Replaces: me.jjolano.shadow, me.jjolano.shadow.beta
 Conflicts: me.jjolano.shadow, me.jjolano.shadow.beta
-Version: 4.0.2
+Version: 4.0.3
 Architecture: @PACKAGE_ARCH@
 Description: A jailbreak detection bypass for rootful iOS 9 through 13.
 Maintainer: erv5

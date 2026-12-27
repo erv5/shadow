@@ -425,12 +425,23 @@ static ShadowRestrictionQuery* shdwQueryFromOptions(NSString* path, NSDictionary
                 @"shadow.framework",
                 @"libsandy.dylib",
                 @"hookkit.framework",
+                // The HookKit framework BINARY basename is "hookkit" (no
+                // extension), so "hookkit".hasPrefix(@"hookkit.framework") is
+                // always false and the hooking engine's own image leaked into
+                // image enumerations -> an instant "hooking" tell. Match the
+                // bare binary name too.
+                @"hookkit",
                 @"substrate",
                 @"libsubstrate",
                 @"substitute",
                 @"libsubstitute",
                 @"ellekit",
-                @"libellekit"
+                @"libellekit",
+                // Dopamine/ellekit inject systemhook.dylib into every process
+                // system-wide; it is covered by no ruleset, so without this its
+                // image basename leaks into enumerations as a "hooking" tell.
+                @"systemhook",
+                @"libhooker"
             ]];
         });
 

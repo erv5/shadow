@@ -418,6 +418,18 @@ static BOOL shdw_svc_skip_image(const char* path) {
         return YES;
     }
 
+    // roothide: the jailbreak bootstrap (libroothide/libinjector/ellekit/libroot/
+    // Choicy/tweaks) loads from the randomized jbroot symlink under
+    // /private/var/containers/Bundle/Application/.jbroot-XXXX/, matching neither
+    // /usr/ nor /procursus/. Its svc sites are operational, not detector probes —
+    // patching them corrupts roothide's own path translation (libroothide's
+    // jbrootat_alloc) and stack-overflows the process at launch. The app bundle
+    // sits under its install UUID, never under .jbroot-, so app and detector code
+    // is still scanned.
+    if(strstr(path, "/.jbroot-") != NULL) {
+        return YES;
+    }
+
     if(shdw_is_shadow_runtime_image(path)) {
         return YES;
     }

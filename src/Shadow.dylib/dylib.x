@@ -81,6 +81,15 @@ extern char*** _NSGetArgv();
     NSString* payloadPath = [@THEOS_PACKAGE_INSTALL_PREFIX stringByAppendingString:@"/usr/lib/ShadowCore.dylib"];
 
     if(!dlopen([payloadPath UTF8String], RTLD_NOW)) {
-        NSLog(@"[Shadow] payload load failed: %s", dlerror());
+        // roothide: @THEOS_PACKAGE_INSTALL_PREFIX bakes the rootless "/var/jb",
+        // which does not exist here (the bootstrap lives in a randomized
+        // jbroot), so the load above fails and ShadowCore never comes up —
+        // Shadow then hides nothing in any app. Retry through the same
+        // @loader_path/.jbroot seam our install-names already resolve, so the
+        // payload loads from <jbroot>/usr/lib on roothide while rootless/rootful
+        // keep succeeding on the first dlopen and never reach this fallback.
+        if(!dlopen("@loader_path/.jbroot/usr/lib/ShadowCore.dylib", RTLD_NOW)) {
+            NSLog(@"[Shadow] payload load failed: %s", dlerror());
+        }
     }
 }

@@ -70,6 +70,10 @@ static inline int shdw_is_trusted_loader_image(const char* path) {
         "/libinjector.dylib",
         "/libellekit.dylib",
         "/libroot.dylib",
+        "/libroothide.dylib",    // roothide path-translation substrate (current name; libroot = older).
+                                 // Its jbrootat_alloc/jbroot path resolution is operational, not a probe;
+                                 // classifying it external makes Shadow interpose and recurse it (observed
+                                 // on-device: Be/Xe/MyViettel stack-overflow at launch on 17.5 roothide).
         "Choicy.dylib",     // the installed filename may carry leading spaces
         "/00DeferredRst.dylib",  // deferred-tweak loader shim (post-init dlopen)
         "/libsandy.dylib",       // sandyd self-test + profile reads (see above)

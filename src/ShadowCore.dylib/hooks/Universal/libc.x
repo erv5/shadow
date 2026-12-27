@@ -1855,7 +1855,22 @@ static int replaced_getattrlistbulk(int dirfd, void* attrList, void* attrBuf, si
     char dirPath[PATH_MAX];
 
     if(dirfd == AT_FDCWD) {
-        if(!getcwd(dirPath, sizeof(dirPath))) {
+        // open(".")+F_GETPATH under SHADOW_INTERNAL_SCOPE instead of getcwd():
+        // getcwd's metadata-scan fallback re-enters the *at hooks and recurses
+        // into a stack overflow when the cwd is not syscall-nameable. F_GETPATH
+        // names the cwd vnode directly; the scope keeps the open(".") from
+        // re-entering the hooks. An unresolvable cwd still passes through.
+        BOOL cwdResolved = NO;
+        SHADOW_INTERNAL_SCOPE {
+            int fd = open(".", O_RDONLY | O_CLOEXEC);
+            if(fd != -1) {
+                if(fcntl(fd, F_GETPATH, dirPath) != -1) {
+                    cwdResolved = YES;
+                }
+                close(fd);
+            }
+        }
+        if(!cwdResolved) {
             return original_getattrlistbulk(dirfd, attrList, attrBuf, attrBufSize, flags);
         }
     } else if(fcntl(dirfd, F_GETPATH, dirPath) == -1) {

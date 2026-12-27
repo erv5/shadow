@@ -45,6 +45,19 @@ static kern_return_t replaced_task_info(task_name_t target_task, task_flavor_t f
     return kr;
 }
 
+// _dyld_get_all_image_infos: the direct libdyld accessor for the same struct
+// task_info(TASK_DYLD_INFO) hands back. task_info's reader is already redirected
+// to the mirror above; this gives the direct accessor the same mirror for
+// external callers (internal callers get the real struct unchanged) so a direct
+// reader cannot see the unfiltered image array / live dyld4 atlas pointer.
+static const struct dyld_all_image_infos* (*original_dyld_get_all_image_infos)(void);
+static const struct dyld_all_image_infos* replaced_dyld_get_all_image_infos(void) {
+    if(isCallerExternal() && shdw_memory_hiding_enabled && _shdw_task_dyld_info_mirror) {
+        return _shdw_task_dyld_info_mirror;
+    }
+    return original_dyld_get_all_image_infos();
+}
+
 // Filtered mirrors of dyld's image info / uuid arrays: two fixed-capacity
 // vm_allocate'd generation buffers each (never reallocated or freed, so the
 // pointers we publish into dyld_all_image_infos stay valid forever). The
@@ -1404,6 +1417,7 @@ static const shdw_sym_policy_entry_t shdw_sym_policy_table[] = {
     { "NSLookupSymbolInImage", (void *)&replaced_NSLookupSymbolInImage },
     { "NSVersionOfRunTimeLibrary", (void *)&replaced_NSVersionOfRunTimeLibrary },
     { "_dyld_find_unwind_sections", (void *)&replaced_dyld_find_unwind_sections },
+    { "_dyld_get_all_image_infos", (void *)&replaced_dyld_get_all_image_infos },
     { "_dyld_get_image_header", (void *)&replaced_dyld_get_image_header },
     { "_dyld_get_image_header_containing_address", (void *)&replaced_dyld_image_header_containing_address },
     { "_dyld_get_image_name", (void *)&replaced_dyld_get_image_name },
@@ -2690,6 +2704,11 @@ void shdw_universal_rebind_image(SHDWHookSession* hooks, const void* imageHeader
         [hooks hookRebindSymbol:@"_dyld_get_image_vmaddr_slide" withReplacement:replaced_dyld_get_image_vmaddr_slide outOldPtr:NULL inCallerImage:imageHeader];
     if(original_dlsym)
         [hooks hookRebindSymbol:@"dlsym" withReplacement:replaced_dlsym outOldPtr:NULL inCallerImage:imageHeader];
+    // A late-loaded framework (e.g. a RASP SDK) that registers for image
+    // notifications from its own constructor must get the filtered replay, not
+    // the raw dyld list — otherwise the system-wide injected dylib leaks to it.
+    if(original_dyld_register_func_for_add_image)
+        [hooks hookRebindSymbol:@"_dyld_register_func_for_add_image" withReplacement:replaced_dyld_register_func_for_add_image outOldPtr:NULL inCallerImage:imageHeader];
 }
 
 void shdw_universal_dyld(SHDWHookSession* hooks) {
@@ -2838,6 +2857,17 @@ void shdw_universal_dyld(SHDWHookSession* hooks) {
     // silently on OSes without them.
     SHDWImageRef libdyldImage = [hooks openImage:@"/usr/lib/system/libdyld.dylib"];
 
+    // Inline-hook the add-image registrar so a late-loaded framework whose import
+    // slot was not rebound in time (its constructor registers before the per-image
+    // rebind runs) still gets the filtered replay instead of the raw dyld list.
+    // The function returns void, so the filtered-NULL-header hazard that keeps the
+    // image-reading APIs import-only does not apply; isCallerExternal() in the
+    // replacement keeps dyld/libobjc's own registrations on the real path.
+    void* registerAddImagePtr = [hooks findSymbolInImage:libdyldImage symbolName:@"_dyld_register_func_for_add_image"];
+    if(registerAddImagePtr) {
+        [hooks hookFunction:registerAddImagePtr withReplacement:replaced_dyld_register_func_for_add_image outOldPtr:(void **) &original_dyld_register_func_for_add_image];
+    }
+
     void* findUnwindSectionsPtr = [hooks findSymbolInImage:libdyldImage symbolName:@"_dyld_find_unwind_sections"];
 
     if(findUnwindSectionsPtr) {
@@ -2966,6 +2996,15 @@ void shdw_universal_dyld(SHDWHookSession* hooks) {
 
     if(process_info_get_image_uuid_ptr) {
         [hooks hookFunction:process_info_get_image_uuid_ptr withReplacement:replaced_dyld_process_info_get_image_uuid outOldPtr:(void **) &original_dyld_process_info_get_image_uuid];
+    }
+
+    // _dyld_get_all_image_infos (libdyld export): direct accessor for the
+    // dyld_all_image_infos struct. Redirected to the mirror for external callers
+    // (same treatment as the task_info TASK_DYLD_INFO reader).
+    void* get_all_image_infos_ptr = [hooks findSymbolInImage:libdyldImage symbolName:@"_dyld_get_all_image_infos"];
+
+    if(get_all_image_infos_ptr) {
+        [hooks hookFunction:get_all_image_infos_ptr withReplacement:replaced_dyld_get_all_image_infos outOldPtr:(void **) &original_dyld_get_all_image_infos];
     }
 
     void* process_info_release_ptr = [hooks findSymbolInImage:libdyldImage symbolName:@"_dyld_process_info_release"];
