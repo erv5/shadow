@@ -362,10 +362,25 @@ static NSDictionary<NSString*, id>* shdw_identity_image_for_address(const void* 
                 processed |= pending;
                 for(NSUInteger e = SHDWEventCtor; e <= SHDWEventSDKFallback; e++) {
                     if((pending >> e) & 1UL) {
+                        // Batch this event's symbol rebinds into one plan. For the
+                        // ctor, commit the batch on the lifecycle queue (deferred) so
+                        // the multi-second analyze/prepare does not block the main
+                        // thread during launch (that block trips the launch watchdog;
+                        // narrowing the caller scope alone was not enough). ObjC/
+                        // function hooks installed in installEventSync stay synchronous;
+                        // only the GOT rebinds come up shortly after launch. Other
+                        // events are light and commit synchronously. drainPendingTargets
+                        // is not batched.
+                        [self.backends.hooks beginRebindBatch];
                         @try {
                             installed += [self installEventSync:(SHDWLifecycleEvent)e];
                         } @catch(NSException* exception) {
                             if(!failure) failure = exception;
+                        }
+                        if((SHDWLifecycleEvent)e == SHDWEventCtor) {
+                            [self.backends.hooks commitRebindBatchDeferred];
+                        } else {
+                            [self.backends.hooks commitRebindBatch];
                         }
                         @try {
                             [self.backends.hooks drainPendingTargets];

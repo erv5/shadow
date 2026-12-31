@@ -20,6 +20,19 @@ typedef NSString* SHDWImageRef;
 - (BOOL)performWhenTargetAvailable:(BOOL (^)(SHDWHookSession* session))attempt;
 - (void)drainPendingTargets;
 
+// Scoped rebind batch for the ctor install: hookRebindSymbol calls between
+// beginRebindBatch and commitRebindBatch are collected into one hk_plan and
+// committed once, so HookKit resolves the loaded-image set a single time
+// instead of once per symbol (the ~5-8s launch-watchdog cost). All other hook
+// kinds keep the immediate per-hook path even while batching.
+- (void)beginRebindBatch;
+- (void)commitRebindBatch;
+// Ctor variant: commits the batch on the lifecycle queue instead of blocking the
+// caller, so the heavy analyze/prepare does not hold the main thread past the
+// launch watchdog. The GOT rebinds go live shortly after launch; ObjC/function
+// hooks are already installed synchronously before this is called.
+- (void)commitRebindBatchDeferred;
+
 - (BOOL)hookMessageInClass:(Class)objcClass
               withSelector:(SEL)selector
            withReplacement:(void*)replacement
