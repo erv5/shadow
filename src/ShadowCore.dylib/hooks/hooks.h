@@ -399,7 +399,7 @@ void shdw_svc_patch_deferred(void);
 // relay pages for out-of-range sites. All cost something (launch time /
 // broken legitimate self-termination / sweep CPU); intended for BShield-class
 // detectors that probe and self-terminate outside image __TEXT.
-void shdw_svc_patch_configure(BOOL sync, BOOL exitVeto, BOOL pools);
+void shdw_svc_patch_configure(BOOL sync, BOOL exitVeto, BOOL pools, BOOL install);
 
 // Sweeps anonymous private executable regions for inline svc sites and
 // redirects them through the canonical trampoline (svc_patch.x). Idempotent,

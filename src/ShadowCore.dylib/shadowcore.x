@@ -277,7 +277,8 @@ static void shdw_coordinator_ctor(NSDictionary<NSString*, id>* prefs) {
         prefs = shdw_adapter_resolve_preferences(prefs);
         shdw_svc_patch_configure([prefs[SHDWUniversalSvcSyncID] boolValue],
                                  [prefs[SHDWUniversalSvcExitVetoID] boolValue],
-                                 [prefs[SHDWUniversalSvcPoolsID] boolValue]);
+                                 [prefs[SHDWUniversalSvcPoolsID] boolValue],
+                                 prefs[SHDWUniversalSvcPatchID] ? [prefs[SHDWUniversalSvcPatchID] boolValue] : YES);
         BOOL hasActiveDetectorAdapter = NO;
         for(NSString* key in @[ SHDWAdapterDTTJailbreakDetectionID, SHDWAdapterSafeDeviceID,
                                 SHDWAdapterJailMonkeyID ]) {
