@@ -418,6 +418,18 @@ static BOOL shdw_svc_skip_image(const char* path) {
         return YES;
     }
 
+    // roothide: the jailbreak bootstrap (libroothide/libinjector/ellekit/libroot/
+    // Choicy/tweaks) loads from the randomized jbroot symlink under
+    // /private/var/containers/Bundle/Application/.jbroot-XXXX/, matching neither
+    // /usr/ nor /procursus/. Its svc sites are operational, not detector probes —
+    // patching them corrupts roothide's own path translation (libroothide's
+    // jbrootat_alloc) and stack-overflows the process at launch. The app bundle
+    // sits under its install UUID, never under .jbroot-, so app and detector code
+    // is still scanned.
+    if(strstr(path, "/.jbroot-") != NULL) {
+        return YES;
+    }
+
     if(shdw_is_shadow_runtime_image(path)) {
         return YES;
     }
@@ -750,7 +762,13 @@ static void shdw_svc_patch_memory(uintptr_t scan_addr, size_t scan_size,
 // decompressing it). vm_protect fail-soft dance mirrors dyld.x's
 // memory-hiding patch. Idempotent: patched sites are bl instructions, so a
 // re-scan never matches them.
+// Master gate (Universal_SvcPatch per-app pref, default YES): when NO, the whole
+// svc-patcher is inert — no __TEXT scan, no thread-suspension rewrite. Lets the
+// patcher be disabled for apps it stalls at launch without disabling hiding.
+static _Atomic BOOL shdw_svc_patch_enabled = YES;
+
 static void shdw_svc_patch_image(const struct mach_header* mh, intptr_t slide, const char* path) {
+    if(!atomic_load_explicit(&shdw_svc_patch_enabled, memory_order_acquire)) return;
     if(mh->magic != MH_MAGIC_64 || mh->cputype != CPU_TYPE_ARM64) {
         return;
     }
@@ -1205,10 +1223,11 @@ static const struct mach_header* shdw_svc_own_image = NULL;
 // install): inline scan on add instead of the async queue.
 static _Atomic BOOL shdw_svc_sync_mode = NO;
 
-void shdw_svc_patch_configure(BOOL sync, BOOL exitVeto, BOOL pools) {
+void shdw_svc_patch_configure(BOOL sync, BOOL exitVeto, BOOL pools, BOOL install) {
     atomic_store_explicit(&shdw_svc_sync_mode, sync, memory_order_release);
     atomic_store_explicit(&shdw_svc_exit_veto, exitVeto, memory_order_release);
     atomic_store_explicit(&shdw_svc_pools_enabled, pools, memory_order_release);
+    atomic_store_explicit(&shdw_svc_patch_enabled, install, memory_order_release);
 }
 
 static pthread_mutex_t shdw_svc_queue_lock = PTHREAD_MUTEX_INITIALIZER;

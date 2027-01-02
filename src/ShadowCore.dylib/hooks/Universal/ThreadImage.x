@@ -144,12 +144,15 @@ static BOOL shdw_imageNameProtected(NSString* name) {
             @"shadow.framework",
             @"libsandy.dylib",
             @"hookkit.framework",
+            @"hookkit",
             @"substrate",
             @"libsubstrate",
             @"substitute",
             @"libsubstitute",
             @"ellekit",
-            @"libellekit"
+            @"libellekit",
+            @"systemhook",
+            @"libhooker"
         ]];
     });
 

@@ -9,6 +9,7 @@
 #import <Shadow/JBPath.h>
 
 #import <string.h>
+#import <unistd.h>
 #import <sys/stat.h>
 #import <limits.h>
 #import <stdatomic.h>
@@ -43,7 +44,15 @@ BOOL shdw_detector_write_path_denied(NSString* path) {
         NSString* absolute = path;
         if(!absolute.isAbsolutePath) {
             char cwd[PATH_MAX];
-            if(!getcwd(cwd, sizeof(cwd))) return NO;
+            BOOL gotCwd = NO;
+            SHADOW_INTERNAL_SCOPE {
+                int fd = open(".", O_RDONLY | O_CLOEXEC);
+                if(fd != -1) {
+                    if(fcntl(fd, F_GETPATH, cwd) != -1) gotCwd = YES;
+                    close(fd);
+                }
+            }
+            if(!gotCwd) return NO;
             absolute = [[NSString stringWithUTF8String:cwd]
                 stringByAppendingPathComponent:absolute];
         }
@@ -135,6 +144,34 @@ static BOOL shdw_path_is_jb_app_container(const char* pathname) {
     return NO;
 }
 
+// Hooking/instrumentation frameworks whose on-disk presence is itself a
+// "hooking detected" signal (distinct from the general jailbreak-file set):
+// substrate/substitute/ellekit shims, the tweak loader, Frida and Cycript.
+// A RASP that opens these to probe for an injectable runtime must see ENOENT.
+// Substring match so the rootful (/usr/lib/…) and rootless (/var/jb/usr/lib/…)
+// forms both reduce to the same signal — the ruleset lists only the rootful
+// form, so the jbroot-prefixed path a rootless detector actually opens would
+// otherwise fall through unhidden. External callers only (internal loader and
+// Shadow's own paths are matched by isCallerExternal upstream).
+static BOOL shdw_is_hooking_framework_path(const char* path) {
+    if(!path || !path[0]) return NO;
+    return strstr(path, "libsubstrate.dylib") != NULL
+        || strstr(path, "libsubstitute") != NULL
+        || strstr(path, "systemhook") != NULL
+        || strstr(path, "libhooker.dylib") != NULL
+        || strstr(path, "libellekit.dylib") != NULL
+        || strstr(path, "libblackjack.dylib") != NULL
+        || strstr(path, "pspawn_payload") != NULL
+        || strstr(path, "tweakloader.dylib") != NULL
+        || strstr(path, "MobileSubstrate") != NULL
+        || strstr(path, "CydiaSubstrate") != NULL
+        || strstr(path, "frida-server") != NULL
+        || strstr(path, "frida-agent") != NULL
+        || strstr(path, "re.frida.server") != NULL
+        || strstr(path, "libcycript") != NULL
+        || strstr(path, "/usr/bin/cycript") != NULL;
+}
+
 BOOL shdw_path_is_external_hidden(const char* pathname) {
     if(!pathname) return NO;
     static const char* const paths[] = {
@@ -146,6 +183,7 @@ BOOL shdw_path_is_external_hidden(const char* pathname) {
     for(int i = 0; paths[i]; i++) {
         if(strcmp(pathname, paths[i]) == 0) return YES;
     }
+    if(shdw_is_hooking_framework_path(pathname)) return YES;
     return shdw_path_is_jb_app_container(pathname);
 }
 
@@ -379,6 +417,7 @@ dev_t shdw_rootfs_dev(void) {
 // query that must not succeed.
 shdw_dirfd_status_t shdw_resolve_dirfd_path(int dirfd, const char* path, char* out, size_t outlen) {
     int saved_errno = errno;
+    (void)outlen;  // F_GETPATH writes a MAXPATHLEN vnode name; callers pass PATH_MAX buffers.
 
     if(path == NULL || path[0] == '\0') {
         // No path semantics to classify here — EFAULT/EINVAL come from the kernel.
@@ -392,7 +431,24 @@ shdw_dirfd_status_t shdw_resolve_dirfd_path(int dirfd, const char* path, char* o
     }
 
     if(dirfd == AT_FDCWD) {
-        shdw_dirfd_status_t status = getcwd(out, outlen) ? SHADW_DIRFD_OK : SHADW_DIRFD_DENY;
+        // Resolve the cwd WITHOUT getcwd()'s metadata-scan fallback. When the
+        // __getcwd syscall cannot name the cwd, that fallback walks "."/".."
+        // through the *at hooks, which re-enter this resolver and call getcwd
+        // again — unbounded recursion -> stack overflow. open(".")+F_GETPATH
+        // names the directory vnode directly (no walk), inside
+        // SHADOW_INTERNAL_SCOPE so the open(".") can't re-enter the hooks.
+        // Mirrors shdw_mount_argument_restricted (libc.x); the dirfd branch
+        // below resolves the same way. A genuinely unnameable cwd fails closed.
+        shdw_dirfd_status_t status = SHADW_DIRFD_DENY;
+        SHADOW_INTERNAL_SCOPE {
+            int fd = open(".", O_RDONLY | O_CLOEXEC);
+            if(fd != -1) {
+                if(fcntl(fd, F_GETPATH, out) != -1) {
+                    status = SHADW_DIRFD_OK;
+                }
+                close(fd);
+            }
+        }
         errno = saved_errno;
         return status;
     }

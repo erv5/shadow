@@ -10,6 +10,35 @@
 
 #include <dlfcn.h>
 #include <string.h>
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+
+#ifndef MH_DYLIB_IN_CACHE
+#define MH_DYLIB_IN_CACHE 0x80000000
+#endif
+
+// Plan F — per-app "light profile". Some apps can't finish the app-image GOT rebind
+// inside the 20s launch watchdog (device-confirmed: Instagram, TikTok die full;
+// WhatsApp, Grab survive). The determinant is NOT main-binary size — Grab's 351MB
+// binary survives the full rebind, Instagram's 331MB does not, and TikTok's main is
+// 90KB yet it dies (its code is in frameworks). So it tracks the app-image
+// import-table walk cost, which has no cheap static proxy; the light-profile set is
+// therefore an explicit per-app list (meant to become a learned/pref list). For a
+// listed app the ctor skips the app-image GOT rebind; the synchronous Objective-C
+// (NSFileManager) + task_info memory hooks + the compact-atlas mirror still hide.
+static BOOL shdw_bundle_wants_light_profile(void) {
+    NSString* bid = [[NSBundle mainBundle] bundleIdentifier];
+    if(bid.length == 0) return NO;
+    static NSSet* lightSet = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        lightSet = [[NSSet alloc] initWithObjects:
+            @"com.burbn.instagram",
+            @"com.zhiliaoapp.musically",
+            nil];
+    });
+    return [lightSet containsObject:bid];
+}
 
 // Per-process function/memory backend override (HK_Library troubleshooting
 // pref). Set once at ShadowCore init, before any hook runs; read per hook.
@@ -433,10 +462,108 @@ static void shdw_init_spec(hk_hook_spec_t* spec, const char* stableID,
     spec->role = HK_OPERATION_MANDATORY;
 }
 
+typedef struct {
+    hk_hook_t* hook;
+    void** oldPtr;
+    void* replacement;
+    BOOL entryLive;
+    BOOL isSymbol;
+    char* symbolName;   // strdup'd; drives the dlsym original fallback; freed at commit
+} shdw_batch_rec_t;
+
+// Snapshot of a rebind batch whose ownership is moved out of the session so the
+// commit can run after the session ivars are cleared — and, for the ctor, off the
+// launch-critical main thread. shdw_process_rebind_commit frees everything here.
+typedef struct {
+    hk_plan_t* plan;
+    hk_runtime_t* runtime;
+    shdw_batch_rec_t* recs;
+    NSUInteger count;
+    hk_image_selector_t* appSelectors;
+    const hk_image_selector_t** appSelectorPtrs;
+} shdw_batch_commit_t;
+
+// Analyze/prepare/publish/commit/journal a snapshotted batch, then free it. Safe
+// to run on the lifecycle queue off the main thread (ctor defer): analyze/prepare
+// is read-only, commit writes GOT slots (aligned pointer stores — atomic vs a
+// concurrent app-thread read), and every original is published into *oldPtr BEFORE
+// its slot goes live so a replacement entered mid-commit never reads NULL. All
+// plan ops stay on the one lifecycle queue (create/add happened there too).
+static void shdw_process_rebind_commit(shdw_batch_commit_t c) {
+    if(c.plan) {
+        (void)hk_plan_analyze(c.plan, NULL);
+        (void)hk_plan_prepare(c.plan, NULL);
+        for(NSUInteger i = 0; i < c.count; i++) {
+            shdw_batch_rec_t* r = &c.recs[i];
+            if(!r->hook || !r->oldPtr) continue;
+            void* original = hk_original_slot_load(hk_hook_original_slot(r->hook));
+            if(!original) {
+                hk_hook_result_t prepared;
+                if(hk_hook_copy_result(r->hook, &prepared) == HK_STATUS_OK) {
+                    original = (void*)prepared.continuation.address;
+                }
+            }
+            if(!original && r->symbolName) {
+                const char* nm = r->symbolName;
+                original = dlsym(RTLD_DEFAULT, nm);
+                while(!original && *nm == '_') { nm++; original = dlsym(RTLD_DEFAULT, nm); }
+                if(original == r->replacement) original = NULL;
+            }
+            if(original) {
+                *r->oldPtr = original;
+                shdw_note_published_cell(r->oldPtr);
+            }
+        }
+        hk_report_t* report = NULL;
+        (void)hk_plan_commit(c.plan, &report);
+        if(report) {
+            for(NSUInteger i = 0; i < c.count; i++) {
+                shdw_batch_rec_t* r = &c.recs[i];
+                if(!r->hook || !r->oldPtr) continue;
+                hk_hook_result_t result;
+                if(hk_hook_copy_result(r->hook, &result) == HK_STATUS_OK &&
+                   result.outcome == HK_OUTCOME_ACTIVE && result.original_available) {
+                    void* original = hk_original_slot_load(hk_hook_original_slot(r->hook));
+                    if(original) {
+                        *r->oldPtr = original;
+                        shdw_note_published_cell(r->oldPtr);
+                    }
+                }
+            }
+            SHDWRememberImportSlots(report, 0);
+        }
+        hk_report_release(report);
+        hk_plan_release(c.plan);
+    }
+    for(NSUInteger i = 0; i < c.count; i++) free(c.recs[i].symbolName);
+    free(c.recs);
+    if(c.runtime) hk_runtime_release(c.runtime);
+    if(c.appSelectors) free(c.appSelectors);
+    if(c.appSelectorPtrs) free(c.appSelectorPtrs);
+}
+
 @implementation SHDWHookSession {
     dispatch_queue_t _lifecycleQueue;
     NSMutableArray* _pendingTargets;
     BOOL _drainingTargets;
+    // Scoped rebind batch (see -beginRebindBatch). One hk_runtime + hk_plan
+    // accumulate all hookRebindSymbol specs for the ctor install; commit once.
+    BOOL _rebindBatching;
+    hk_runtime_t* _batchRuntime;
+    hk_plan_t* _batchPlan;
+    shdw_batch_rec_t* _batchRecs;
+    NSUInteger _batchRecCount;
+    NSUInteger _batchRecCap;
+    // App-image caller scope for the batch: an HK_IMAGE_EXPLICIT_SET of every
+    // currently-loaded non-shared-cache image (main exec + app/SDK frameworks +
+    // tweaks). Caps HookKit's per-symbol analyze/prepare image walk at the images
+    // where detection code lives instead of all ~1000 loaded images (the ~9s
+    // launch-watchdog cost). Rebuilt per batch; the arrays must outlive the plan
+    // (freed after commit). Late-loaded app images -> RebindRepair image replay.
+    hk_image_selector_t* _appSelectors;
+    const hk_image_selector_t** _appSelectorPtrs;
+    hk_image_selector_t _appScopeTop;
+    BOOL _appScopeReady;
 }
 
 - (instancetype)init {
@@ -501,6 +628,120 @@ static void shdw_init_spec(hk_hook_spec_t* spec, const char* stableID,
     if(dispatch_get_specific((__bridge const void*)self)) work();
     else dispatch_sync(_lifecycleQueue, work);
     if(failure) @throw failure;
+}
+
+// Run INLINE on the caller's thread (the coordinator invokes begin/install/commit
+// on one serial context), so the batch ivars and the batched hookRebindSymbol
+// calls are all single-threaded between begin and commit. Only the ctor install
+// uses this window; outside it _rebindBatching is NO and rebinds apply immediately.
+- (void)beginRebindBatch {
+    if(_rebindBatching) return;
+    // Don't batch when a backend override is pinned (HK_Library troubleshooting):
+    // the immediate path shdw_apply_hook_spec carries the clean-refusal ->
+    // auto-routing retry that a single-runtime batch can't reproduce. Override
+    // apps are rare; the common auto/ellekit case still gets the fast batch.
+    if(gSHDWBackendOverride[0]) return;
+    hk_runtime_config_t config;
+    memset(&config, 0, sizeof(config));
+    config.struct_size = sizeof(config);
+    config.struct_version = HK_ABI_VERSION_3_0;
+    config.install_context = HK_INSTALL_CONTEXT_EARLY_PROCESS;
+    hk_runtime_t* runtime = NULL;
+    if(hk_runtime_create(&config, &runtime) != HK_STATUS_OK || !runtime) {
+        if(runtime) hk_runtime_release(runtime);
+        return;
+    }
+    hk_plan_t* plan = NULL;
+    if(hk_plan_create(runtime, NULL, &plan) != HK_STATUS_OK || !plan) {
+        hk_runtime_release(runtime);
+        return;
+    }
+    _batchRuntime = runtime;
+    _batchPlan = plan;
+    _batchRecCount = 0;
+    // Narrow the batched rebinds to the app's own images (non-shared-cache: main
+    // exec + app/SDK frameworks + tweaks). This is REQUIRED alongside the ctor
+    // defer, not just a coverage choice: the deferred commit holds the lifecycle
+    // queue for the length of HookKit's per-symbol analyze/prepare, and any launch
+    // lifecycle event that dispatch_syncs onto that queue blocks the main thread
+    // behind it. Narrow keeps that ~5s (survives); ANY_LOADED makes it ~12s, which
+    // re-trips the launch watchdog (device-confirmed: WhatsApp dies). App images are
+    // where jailbreak detection lives; system-framework file calls stay covered by
+    // the synchronous Objective-C (NSFileManager) and task_info memory hooks. Future
+    // app images are rebound by the RebindRepair image-load replay.
+    _appScopeReady = NO;
+    uint32_t imgTotal = _dyld_image_count();
+    hk_image_selector_t* sels = calloc(imgTotal ? imgTotal : 1, sizeof(hk_image_selector_t));
+    const hk_image_selector_t** ptrs = calloc(imgTotal ? imgTotal : 1, sizeof(hk_image_selector_t*));
+    if(sels && ptrs) {
+        NSUInteger n = 0;
+        for(uint32_t i = 0; i < imgTotal; i++) {
+            const struct mach_header* h = _dyld_get_image_header(i);
+            if(!h) continue;
+            if(h->flags & MH_DYLIB_IN_CACHE) continue;  // skip shared-cache system dylibs
+            sels[n].struct_size = sizeof(hk_image_selector_t);
+            sels[n].struct_version = HK_ABI_VERSION_3_0;
+            sels[n].kind = HK_IMAGE_EXACT_HEADER;
+            sels[n].header = h;
+            ptrs[n] = &sels[n];
+            n++;
+        }
+        if(n > 0) {
+            memset(&_appScopeTop, 0, sizeof(_appScopeTop));
+            _appScopeTop.struct_size = sizeof(_appScopeTop);
+            _appScopeTop.struct_version = HK_ABI_VERSION_3_0;
+            _appScopeTop.kind = HK_IMAGE_EXPLICIT_SET;
+            _appScopeTop.explicit_set = (const hk_image_selector_t* const*)ptrs;
+            _appScopeTop.explicit_set_count = n;
+            _appSelectors = sels;
+            _appSelectorPtrs = ptrs;
+            _appScopeReady = YES;
+        }
+    }
+    if(!_appScopeReady) { free(sels); free(ptrs); }
+    _rebindBatching = YES;
+}
+
+// Move the batch out of the session ivars so the next beginRebindBatch starts
+// clean and the commit (which frees everything) owns the memory. Must run on the
+// lifecycle queue, where begin/add already ran.
+#define SHDW_TAKE_BATCH_SNAPSHOT(c) \
+    shdw_batch_commit_t c = { _batchPlan, _batchRuntime, _batchRecs, _batchRecCount, \
+                              _appSelectors, _appSelectorPtrs }; \
+    _batchPlan = NULL; _batchRuntime = NULL; \
+    _batchRecs = NULL; _batchRecCount = 0; _batchRecCap = 0; \
+    _appSelectors = NULL; _appSelectorPtrs = NULL; _appScopeReady = NO;
+
+- (void)commitRebindBatch {
+    if(!_rebindBatching) return;
+    _rebindBatching = NO;
+    SHDW_TAKE_BATCH_SNAPSHOT(c);
+    shdw_process_rebind_commit(c);
+}
+
+// Ctor-only: run the batch commit on the lifecycle queue so the multi-second
+// analyze/prepare does NOT block the main thread during launch — that main-thread
+// block is the launch-watchdog kill (self-hide's tiny ctor launches; the full ctor
+// does not, and narrowing the caller scope was not enough on its own). ObjC/function
+// hooks are installed synchronously before this returns, so only the GOT rebinds
+// come up a few seconds after launch. The queue serializes this with other Shadow
+// lifecycle work, and all plan ops stay on this one queue (created/added here too).
+- (void)commitRebindBatchDeferred {
+    if(!_rebindBatching) return;
+    _rebindBatching = NO;
+    SHDW_TAKE_BATCH_SNAPSHOT(c);
+    if(shdw_bundle_wants_light_profile()) {
+        // Plan F: drop the app-image GOT rebind for a listed app so it launches
+        // (its full rebind trips the 20s launch watchdog). Release the plan and free
+        // the rest WITHOUT committing — no GOT slot goes live, so the NULL rebind
+        // cells are never read (the replacements never install). ObjC/memory/atlas
+        // hooks (installed elsewhere) still hide.
+        if(c.plan) hk_plan_release(c.plan);
+        c.plan = NULL;
+        shdw_process_rebind_commit(c);   // plan == NULL -> frees recs/runtime/selectors, no commit
+        return;
+    }
+    dispatch_async(_lifecycleQueue, ^{ shdw_process_rebind_commit(c); });
 }
 
 - (BOOL)hookMessageInClass:(Class)objcClass
@@ -630,12 +871,57 @@ static void shdw_init_spec(hk_hook_spec_t* spec, const char* stableID,
     spec.target.symbol.defining_image.struct_size = sizeof(spec.target.symbol.defining_image);
     spec.target.symbol.defining_image.struct_version = HK_ABI_VERSION_3_0;
     spec.target.symbol.defining_image.kind = HK_IMAGE_ANY_LOADED;
-    spec.target.symbol.caller_image_scope.struct_size = sizeof(spec.target.symbol.caller_image_scope);
-    spec.target.symbol.caller_image_scope.struct_version = HK_ABI_VERSION_3_0;
-    spec.target.symbol.caller_image_scope.kind = imageHeader
-        ? HK_IMAGE_EXACT_HEADER : HK_IMAGE_ANY_LOADED;
-    spec.target.symbol.caller_image_scope.header = imageHeader;
+    if(imageHeader) {
+        spec.target.symbol.caller_image_scope.struct_size = sizeof(spec.target.symbol.caller_image_scope);
+        spec.target.symbol.caller_image_scope.struct_version = HK_ABI_VERSION_3_0;
+        spec.target.symbol.caller_image_scope.kind = HK_IMAGE_EXACT_HEADER;
+        spec.target.symbol.caller_image_scope.header = imageHeader;
+    } else if(_rebindBatching && _appScopeReady) {
+        // Narrow the batched (ctor-install) rebind to the app's own images: HookKit
+        // then walks ~N app images per symbol in analyze/prepare instead of all
+        // ~1000 loaded images (the launch-watchdog cost). Immediate (non-batched)
+        // rebinds keep ANY_LOADED; future app images are covered by RebindRepair.
+        spec.target.symbol.caller_image_scope = _appScopeTop;
+    } else {
+        spec.target.symbol.caller_image_scope.struct_size = sizeof(spec.target.symbol.caller_image_scope);
+        spec.target.symbol.caller_image_scope.struct_version = HK_ABI_VERSION_3_0;
+        spec.target.symbol.caller_image_scope.kind = HK_IMAGE_ANY_LOADED;
+    }
     spec.target.symbol.alias_policy = HK_SYMBOL_ALIAS_EXACT_ONLY;
+
+    // Batch path: add to the shared plan instead of committing now. The image
+    // set is resolved once for the whole batch at commitRebindBatch.
+    if(_rebindBatching && _batchPlan) {
+        BOOL entryLive = shdw_cell_holds_live_original(oldPtr);
+        if(oldPtr && !entryLive) *oldPtr = NULL;
+        // Reserve the tracking record BEFORE adding to the plan: a committed hook
+        // must never be left untracked (that would leave its original NULL while
+        // the replacement is live). On realloc failure the hook is never added.
+        if(_batchRecCount >= _batchRecCap) {
+            NSUInteger ncap = _batchRecCap ? _batchRecCap * 2 : 128;
+            shdw_batch_rec_t* grown = realloc(_batchRecs, ncap * sizeof(shdw_batch_rec_t));
+            if(!grown) return NO;  // hook not yet added to the plan
+            _batchRecs = grown;
+            _batchRecCap = ncap;
+        }
+        // stable_hook_id must be unique within the plan (default "shadow.rebind"
+        // collides); synthesize one per batched hook. Deep-copied by add, so a
+        // stack buffer is fine.
+        char idbuf[112];
+        snprintf(idbuf, sizeof(idbuf), "shadow.rebind.batch.%lu.%s",
+                 (unsigned long)_batchRecCount, symbolName.UTF8String);
+        spec.stable_hook_id = idbuf;
+        hk_hook_t* hook = NULL;
+        if(hk_plan_add_hook(_batchPlan, &spec, &hook) != HK_STATUS_OK || !hook) {
+            return NO;
+        }
+        _batchRecs[_batchRecCount++] = (shdw_batch_rec_t){
+            .hook = hook, .oldPtr = oldPtr, .replacement = replacement,
+            .entryLive = entryLive, .isSymbol = YES,
+            .symbolName = strdup(symbolName.UTF8String)
+        };
+        return YES;
+    }
     return shdw_apply_hook_spec(&spec, oldPtr);
 }
 

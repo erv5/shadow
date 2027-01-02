@@ -219,7 +219,18 @@ static NSDictionary* shdw_sandbox_check_options(BOOL is_write, BOOL needs_cwd) {
     }
 
     if(needs_cwd && !options[kShadowRestrictionWorkingDir]) {
-        if(!getcwd(shdw_sandbox_cached_cwd, sizeof(shdw_sandbox_cached_cwd))) {
+        // Resolve cwd via open(".")+F_GETPATH under SHADOW_INTERNAL_SCOPE, not
+        // getcwd(): getcwd's metadata-scan fallback re-enters the fs hooks and
+        // recurses to a stack overflow when the cwd is not syscall-nameable.
+        BOOL gotCwd = NO;
+        SHADOW_INTERNAL_SCOPE {
+            int fd = open(".", O_RDONLY | O_CLOEXEC);
+            if(fd != -1) {
+                if(fcntl(fd, F_GETPATH, shdw_sandbox_cached_cwd) != -1) gotCwd = YES;
+                close(fd);
+            }
+        }
+        if(!gotCwd) {
             return nil;
         }
 

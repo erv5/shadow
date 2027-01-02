@@ -2,6 +2,7 @@
 #import "../../HookCoordinator.h"
 #import "../../policy/EnvironmentPolicy.h"
 #import "../../policy/PathPolicy.h"
+#import "compact_atlas.h"
 #import <pthread.h>
 #import <mach/vm_region.h>
 #import <CoreFoundation/CoreFoundation.h>
@@ -43,6 +44,19 @@ static kern_return_t replaced_task_info(task_name_t target_task, task_flavor_t f
     }
 
     return kr;
+}
+
+// _dyld_get_all_image_infos: the direct libdyld accessor for the same struct
+// task_info(TASK_DYLD_INFO) hands back. task_info's reader is already redirected
+// to the mirror above; this gives the direct accessor the same mirror for
+// external callers (internal callers get the real struct unchanged) so a direct
+// reader cannot see the unfiltered image array / live dyld4 atlas pointer.
+static const struct dyld_all_image_infos* (*original_dyld_get_all_image_infos)(void);
+static const struct dyld_all_image_infos* replaced_dyld_get_all_image_infos(void) {
+    if(isCallerExternal() && shdw_memory_hiding_enabled && _shdw_task_dyld_info_mirror) {
+        return _shdw_task_dyld_info_mirror;
+    }
+    return original_dyld_get_all_image_infos();
 }
 
 // Filtered mirrors of dyld's image info / uuid arrays: two fixed-capacity
@@ -1404,6 +1418,7 @@ static const shdw_sym_policy_entry_t shdw_sym_policy_table[] = {
     { "NSLookupSymbolInImage", (void *)&replaced_NSLookupSymbolInImage },
     { "NSVersionOfRunTimeLibrary", (void *)&replaced_NSVersionOfRunTimeLibrary },
     { "_dyld_find_unwind_sections", (void *)&replaced_dyld_find_unwind_sections },
+    { "_dyld_get_all_image_infos", (void *)&replaced_dyld_get_all_image_infos },
     { "_dyld_get_image_header", (void *)&replaced_dyld_get_image_header },
     { "_dyld_get_image_header_containing_address", (void *)&replaced_dyld_image_header_containing_address },
     { "_dyld_get_image_name", (void *)&replaced_dyld_get_image_name },
@@ -1546,6 +1561,16 @@ static void* replaced_dlsym(void* handle, const char* symbol) {
         // importer slot points at.
         if(strcmp(symbol, "environ") == 0 && shdw_env_published_array) {
             return (void*)&shdw_env_published_array;
+        }
+
+        // Raw `dyld_all_image_infos` data symbol: external callers that dlsym it
+        // read compact_dyld_image_info_addr straight off the live struct, which
+        // keeps dyld's real (unfiltered) atlas. Hand them the filtered mirror —
+        // the same struct task_info / _dyld_get_all_image_infos return. (On iOS
+        // 17 this symbol is usually not dlsym-exported, so this mainly closes the
+        // route on older / rootful kernels.)
+        if(strcmp(symbol, "dyld_all_image_infos") == 0 && shdw_memory_hiding_enabled && _shdw_task_dyld_info_mirror) {
+            return (void*)_shdw_task_dyld_info_mirror;
         }
 
         shdw_sym_policy_entry_t key = { symbol, NULL };
@@ -2371,6 +2396,89 @@ static BOOL shdw_dyld4_live_atlas(void) {
     return v;
 }
 
+// ---- dyld4 compact-atlas filtering (format + round-trip in compact_atlas.c) --
+// On iOS 17 the live compact atlas is left intact (zeroing it faults dyld's own
+// deserialize), so an app parsing dyld_all_image_infos.compact_dyld_image_info_addr
+// sees every injected image by path. Instead, publish a byte-valid FILTERED atlas
+// (restricted images removed) into both the live struct and the task_info mirror.
+// Double-buffered, never freed (dyld won't free a non-dyld buffer; the leading pad
+// keeps its pre-pointer AllocationMetadata probe reading mapped bytes).
+#define SHDW_ATLAS_BUF_CAP (1u << 20)   // 1 MiB; fail-soft if a real atlas exceeds it
+#define SHDW_ATLAS_PAD     64
+static uint8_t* _shdw_atlas_buffers[2] = { NULL, NULL };
+static int      _shdw_atlas_published_idx = -1;
+static uint64_t _shdw_filtered_atlas_addr = 0;   // last good filtered blob (mirror copies it)
+static uint64_t _shdw_filtered_atlas_size = 0;
+static BOOL     _shdw_atlas_alloc_failed = NO;
+
+static int shdw_atlas_is_shadow_own_path(const char* path) {
+    return (strstr(path, "/Shadow.framework/Shadow") != NULL
+         || strstr(path, "/ShadowCore.dylib") != NULL
+         || strstr(path, "/Shadow.dylib") != NULL) ? 1 : 0;
+}
+
+// Predicate for shdw_filter_compact_atlas, selecting the same image set the
+// infoArray filter already excludes. MUST stay pure C — no ObjC/engine call and
+// no lock acquisition: it runs per image inside the serializer, which runs under
+// _shdw_dyld_mirror_lock from dyld's image-load notifier, so an ObjC call here
+// could re-enter the add-image path onto the same non-recursive lock (deadlock)
+// and re-add the per-image filesystem work the infoArray path moved to add time.
+static int shdw_atlas_is_restricted_pred(const char* path, uint64_t load_addr) {
+    (void)load_addr;
+    if(!path) return 0;
+    if(shdw_selfhide_active()) {
+        // Self-hide contract: hide ONLY Shadow's own runtime + trusted loaders,
+        // leaving every other jailbreak image visible.
+        return (shdw_atlas_is_shadow_own_path(path) || shdw_is_trusted_loader_image(path)) ? 1 : 0;
+    }
+    // Full-enable: drop every jailbreak image (all under the jbroot).
+    if(strstr(path, ".jbroot-") != NULL) return 1;
+    if(shdw_path_contains_jbroot_component(path)) return 1;
+    if(strstr(path, "/var/jb") != NULL) return 1;
+    if(shdw_is_trusted_loader_image(path)) return 1;
+    return 0;
+}
+
+// Build a filtered copy of the live compact atlas into a Shadow-owned buffer and
+// record it for the task_info MIRROR. It is deliberately NOT written into dyld's
+// live dyld_all_image_infos: dyld re-reads the live atlas on every dlopen and
+// reconciles it against its own loader list, so a filtered (fewer-image) live
+// atlas faults/kills the process on heavy apps (device-observed).
+// The live field therefore keeps dyld's real atlas (dyld stays consistent);
+// external task_info / _dyld_get_all_image_infos readers get the filtered copy
+// via the mirror. Returns the filtered size (>0) on success, 0 on fail-soft.
+static uint64_t shdw_refresh_filtered_atlas(void) {
+    if(!_shdw_all_image_infos || _shdw_atlas_alloc_failed) return 0;
+    if(_shdw_all_image_infos->version < 16) return 0;
+    const uint8_t* src = (const uint8_t*) _shdw_all_image_infos->compact_dyld_image_info_addr;
+    size_t srcLen = (size_t) _shdw_all_image_infos->compact_dyld_image_info_size;
+    if(!src || srcLen < 40) return 0;
+
+    for(int i = 0; i < 2; i++) {
+        if(!_shdw_atlas_buffers[i]) {
+            vm_address_t a = 0;
+            if(vm_allocate(mach_task_self(), &a, SHDW_ATLAS_BUF_CAP, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) {
+                _shdw_atlas_alloc_failed = YES;
+                return 0;
+            }
+            _shdw_atlas_buffers[i] = (uint8_t*) a;
+        }
+    }
+
+    int idx = (_shdw_atlas_published_idx == 0) ? 1 : 0;   // write the inactive generation
+    uint8_t* blob = _shdw_atlas_buffers[idx] + SHDW_ATLAS_PAD;
+    size_t len = shdw_filter_compact_atlas(src, srcLen, blob,
+                                           SHDW_ATLAS_BUF_CAP - SHDW_ATLAS_PAD,
+                                           shdw_atlas_is_restricted_pred);
+    if(len == 0) return 0;   // nothing restricted / parse / self-validate fail -> fail soft
+
+    _shdw_atlas_published_idx = idx;
+    _shdw_filtered_atlas_addr = (uint64_t) (uintptr_t) blob;
+    _shdw_filtered_atlas_size = len;
+    return len;
+}
+// ----------------------------------------------------------------------------
+
 static void shdw_dyld_publish_task_info_mirror(void) {
     if(!_shdw_all_image_infos || _shdw_task_dyld_info_mirror_alloc_failed) {
         return;
@@ -2386,15 +2494,41 @@ static void shdw_dyld_publish_task_info_mirror(void) {
         _shdw_task_dyld_info_mirror = (struct dyld_all_image_infos*)address;
     }
 
-    memcpy(_shdw_task_dyld_info_mirror, _shdw_all_image_infos,
-        sizeof(*_shdw_task_dyld_info_mirror));
+    // Copy the live struct into the reader-visible mirror, but NEVER let dyld's
+    // real compact-atlas pointer transit the mirror, even transiently: the
+    // task_info / _dyld_get_all_image_infos readers read it lock-free, so an
+    // in-place whole-struct memcpy would expose the real (unfiltered) atlas in
+    // the window before the overwrite below. Copy around the two adjacent
+    // compact-atlas fields, leaving them zeroed; the version>=16 block sets the
+    // filtered values (addr before size) next.
+    {
+        const size_t atlasOff = offsetof(struct dyld_all_image_infos, compact_dyld_image_info_addr);
+        const size_t afterOff = offsetof(struct dyld_all_image_infos, compact_dyld_image_info_size)
+                              + sizeof(_shdw_task_dyld_info_mirror->compact_dyld_image_info_size);
+        memcpy(_shdw_task_dyld_info_mirror, _shdw_all_image_infos, atlasOff);
+        _shdw_task_dyld_info_mirror->compact_dyld_image_info_addr = 0;
+        _shdw_task_dyld_info_mirror->compact_dyld_image_info_size = 0;
+        memcpy((char*)_shdw_task_dyld_info_mirror + afterOff,
+               (const char*)_shdw_all_image_infos + afterOff,
+               sizeof(*_shdw_task_dyld_info_mirror) - afterOff);
+    }
 
     // On iOS 17+ the live atlas pointer stays intact for dyld's own snapshot
     // use, so publish its absence only here — external TASK_DYLD_INFO readers
     // follow this mirror and still see no compact table.
-    if(shdw_dyld4_live_atlas() && _shdw_task_dyld_info_mirror->version >= 16) {
-        _shdw_task_dyld_info_mirror->compact_dyld_image_info_addr = 0;
-        _shdw_task_dyld_info_mirror->compact_dyld_image_info_size = 0;
+    if(_shdw_task_dyld_info_mirror->version >= 16) {
+        if(_shdw_filtered_atlas_size > 0) {
+            // External task_info readers follow this mirror: hand them the same
+            // byte-valid FILTERED atlas published into the live struct — not an
+            // anomalous null (every real iOS 17 process has a compact atlas).
+            _shdw_task_dyld_info_mirror->compact_dyld_image_info_addr = _shdw_filtered_atlas_addr;
+            _shdw_task_dyld_info_mirror->compact_dyld_image_info_size = _shdw_filtered_atlas_size;
+        } else if(shdw_dyld4_live_atlas()) {
+            // Fail soft: no filtered atlas for this process -> don't leak dyld's
+            // real table through the mirror; zero it as before.
+            _shdw_task_dyld_info_mirror->compact_dyld_image_info_addr = 0;
+            _shdw_task_dyld_info_mirror->compact_dyld_image_info_size = 0;
+        }
     }
 }
 
@@ -2652,14 +2786,20 @@ static void shadowhook_dyld_rebuild_dyldinfo(void) {
             // else: count is 0, uuidArray pointer left untouched — readers see
             // zero entries regardless of what the pointer points at.
 
-            // Atlas (v16+, iOS 11+): a second, complete serialized image table
-            // published via compact_dyld_image_info_addr/size — the filtered
-            // infoArray patch alone would leave it leaking every image. Zero
-            // both; dyld itself signals absence with size == 0. Guarded on the
-            // struct version: older dyld layouts lack these fields.
-            if(_shdw_all_image_infos->version >= 16 && !shdw_dyld4_live_atlas()) {
-                _shdw_all_image_infos->compact_dyld_image_info_addr = 0;
-                _shdw_all_image_infos->compact_dyld_image_info_size = 0;
+            // Atlas (v16+, iOS 11+): a second, complete serialized image table via
+            // compact_dyld_image_info_addr/size. Build a byte-valid FILTERED copy
+            // for the task_info MIRROR (external readers), but do NOT write it into
+            // the live struct — dyld reconciles the live atlas against its loader
+            // list every dlopen and a filtered live atlas kills heavy apps.
+            if(_shdw_all_image_infos->version >= 16) {
+                shdw_refresh_filtered_atlas();
+                if(!shdw_dyld4_live_atlas()) {
+                    // Pre-dyld4: dyld has no live-atlas reconcile path; safe to
+                    // zero the live field (dyld signals absence with size == 0).
+                    _shdw_all_image_infos->compact_dyld_image_info_addr = 0;
+                    _shdw_all_image_infos->compact_dyld_image_info_size = 0;
+                }
+                // iOS 17: leave dyld's real atlas in the live struct untouched.
             }
 
             shdw_dyld_publish_task_info_mirror();
@@ -2690,6 +2830,11 @@ void shdw_universal_rebind_image(SHDWHookSession* hooks, const void* imageHeader
         [hooks hookRebindSymbol:@"_dyld_get_image_vmaddr_slide" withReplacement:replaced_dyld_get_image_vmaddr_slide outOldPtr:NULL inCallerImage:imageHeader];
     if(original_dlsym)
         [hooks hookRebindSymbol:@"dlsym" withReplacement:replaced_dlsym outOldPtr:NULL inCallerImage:imageHeader];
+    // A late-loaded framework (e.g. a RASP SDK) that registers for image
+    // notifications from its own constructor must get the filtered replay, not
+    // the raw dyld list — otherwise the system-wide injected dylib leaks to it.
+    if(original_dyld_register_func_for_add_image)
+        [hooks hookRebindSymbol:@"_dyld_register_func_for_add_image" withReplacement:replaced_dyld_register_func_for_add_image outOldPtr:NULL inCallerImage:imageHeader];
 }
 
 void shdw_universal_dyld(SHDWHookSession* hooks) {
@@ -2838,6 +2983,17 @@ void shdw_universal_dyld(SHDWHookSession* hooks) {
     // silently on OSes without them.
     SHDWImageRef libdyldImage = [hooks openImage:@"/usr/lib/system/libdyld.dylib"];
 
+    // Inline-hook the add-image registrar so a late-loaded framework whose import
+    // slot was not rebound in time (its constructor registers before the per-image
+    // rebind runs) still gets the filtered replay instead of the raw dyld list.
+    // The function returns void, so the filtered-NULL-header hazard that keeps the
+    // image-reading APIs import-only does not apply; isCallerExternal() in the
+    // replacement keeps dyld/libobjc's own registrations on the real path.
+    void* registerAddImagePtr = [hooks findSymbolInImage:libdyldImage symbolName:@"_dyld_register_func_for_add_image"];
+    if(registerAddImagePtr) {
+        [hooks hookFunction:registerAddImagePtr withReplacement:replaced_dyld_register_func_for_add_image outOldPtr:(void **) &original_dyld_register_func_for_add_image];
+    }
+
     void* findUnwindSectionsPtr = [hooks findSymbolInImage:libdyldImage symbolName:@"_dyld_find_unwind_sections"];
 
     if(findUnwindSectionsPtr) {
@@ -2966,6 +3122,15 @@ void shdw_universal_dyld(SHDWHookSession* hooks) {
 
     if(process_info_get_image_uuid_ptr) {
         [hooks hookFunction:process_info_get_image_uuid_ptr withReplacement:replaced_dyld_process_info_get_image_uuid outOldPtr:(void **) &original_dyld_process_info_get_image_uuid];
+    }
+
+    // _dyld_get_all_image_infos (libdyld export): direct accessor for the
+    // dyld_all_image_infos struct. Redirected to the mirror for external callers
+    // (same treatment as the task_info TASK_DYLD_INFO reader).
+    void* get_all_image_infos_ptr = [hooks findSymbolInImage:libdyldImage symbolName:@"_dyld_get_all_image_infos"];
+
+    if(get_all_image_infos_ptr) {
+        [hooks hookFunction:get_all_image_infos_ptr withReplacement:replaced_dyld_get_all_image_infos outOldPtr:(void **) &original_dyld_get_all_image_infos];
     }
 
     void* process_info_release_ptr = [hooks findSymbolInImage:libdyldImage symbolName:@"_dyld_process_info_release"];

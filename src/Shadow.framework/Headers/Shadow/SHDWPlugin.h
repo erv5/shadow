@@ -84,6 +84,7 @@
 // a JIT'd exit the same veto as an image-based one. Costs a periodic region
 // walk. Per-app only: read from the app dict by ShadowCore at init.
 #define SHDWUniversalSvcPoolsID    @"Universal_SvcPools"
+#define SHDWUniversalSvcPatchID    @"Universal_SvcPatch"
 
 // Per-app deferred tweak loads. An array of dylib paths to dlopen six seconds
 // after launch, once detector bring-up has settled — for tweaks whose

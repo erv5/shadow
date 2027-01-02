@@ -4,10 +4,30 @@
 #import <Foundation/Foundation.h>
 #include <string.h>
 
+// roothide's jbroot is the symlink  (/private)?/var/containers/Bundle/Application/.jbroot-<16 hex>.
+// Recognize it without depending on libroothide's jbroot() resolving at runtime
+// (static fallback). An app's own bundle is an install-UUID sibling, never
+// ".jbroot-"+16hex, so ordinary app code is never matched here.
+static inline BOOL shdw__jbroot_hex16_boundary(const char * _Nullable s) {
+    if (!s) return NO;
+    for (int i = 0; i < 16; i++) {
+        char c = s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return NO;
+    }
+    return s[16] == '\0' || s[16] == '/';
+}
+static inline BOOL shdw_path_contains_jbroot_component(const char * _Nullable path) {
+    if (!path || !path[0]) return NO;
+    static const char needle[] = "/containers/Bundle/Application/.jbroot-";
+    const char *p = strstr(path, needle);
+    return (p && shdw__jbroot_hex16_boundary(p + sizeof(needle) - 1)) ? YES : NO;
+}
+
 // Pure matching against a root captured by the caller; never discovers a root.
 static inline BOOL shdw_is_restricted_root_with_prefix(const char * _Nullable path, const char * _Nullable root) {
     if (!path || !path[0]) return NO;
     if (strcmp(path, "/private/preboot") == 0) return NO;
+    if (shdw_path_contains_jbroot_component(path)) return YES;
 #ifndef SHADOW_ROOTHIDE
     if (strcmp(path, "/preboot") == 0) return NO;
 #endif
@@ -64,6 +84,7 @@ static inline BOOL shdw_path_contains_restricted_root_c(const char * _Nullable p
     if (strstr(path, "/var/jb") != NULL) return YES;
     if (strstr(path, "/private/preboot") != NULL) return YES;
     if (strstr(path, "/cores/") != NULL) return YES;
+    if (shdw_path_contains_jbroot_component(path)) return YES;
     NSString *root = jbroot(@"/");
     if (root) {
         const char *r = [root fileSystemRepresentation];
