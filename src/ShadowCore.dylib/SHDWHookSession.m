@@ -17,6 +17,29 @@
 #define MH_DYLIB_IN_CACHE 0x80000000
 #endif
 
+// Plan F — per-app "light profile". Some apps can't finish the app-image GOT rebind
+// inside the 20s launch watchdog (device-confirmed: Instagram, TikTok die full;
+// WhatsApp, Grab survive). The determinant is NOT main-binary size — Grab's 351MB
+// binary survives the full rebind, Instagram's 331MB does not, and TikTok's main is
+// 90KB yet it dies (its code is in frameworks). So it tracks the app-image
+// import-table walk cost, which has no cheap static proxy; the light-profile set is
+// therefore an explicit per-app list (meant to become a learned/pref list). For a
+// listed app the ctor skips the app-image GOT rebind; the synchronous Objective-C
+// (NSFileManager) + task_info memory hooks + the compact-atlas mirror still hide.
+static BOOL shdw_bundle_wants_light_profile(void) {
+    NSString* bid = [[NSBundle mainBundle] bundleIdentifier];
+    if(bid.length == 0) return NO;
+    static NSSet* lightSet = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        lightSet = [[NSSet alloc] initWithObjects:
+            @"com.burbn.instagram",
+            @"com.zhiliaoapp.musically",
+            nil];
+    });
+    return [lightSet containsObject:bid];
+}
+
 // Per-process function/memory backend override (HK_Library troubleshooting
 // pref). Set once at ShadowCore init, before any hook runs; read per hook.
 // Empty means "auto" — the runtime's own routing order.
@@ -707,6 +730,17 @@ static void shdw_process_rebind_commit(shdw_batch_commit_t c) {
     if(!_rebindBatching) return;
     _rebindBatching = NO;
     SHDW_TAKE_BATCH_SNAPSHOT(c);
+    if(shdw_bundle_wants_light_profile()) {
+        // Plan F: drop the app-image GOT rebind for a listed app so it launches
+        // (its full rebind trips the 20s launch watchdog). Release the plan and free
+        // the rest WITHOUT committing — no GOT slot goes live, so the NULL rebind
+        // cells are never read (the replacements never install). ObjC/memory/atlas
+        // hooks (installed elsewhere) still hide.
+        if(c.plan) hk_plan_release(c.plan);
+        c.plan = NULL;
+        shdw_process_rebind_commit(c);   // plan == NULL -> frees recs/runtime/selectors, no commit
+        return;
+    }
     dispatch_async(_lifecycleQueue, ^{ shdw_process_rebind_commit(c); });
 }
 
